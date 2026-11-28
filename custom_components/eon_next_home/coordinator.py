@@ -17,7 +17,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .auth import InvalidAuthError, async_check_response, async_obtain_token
+from .auth import (
+    InvalidAuthError,
+    async_check_response,
+    async_obtain_token,
+    async_post,
+    is_edge_block,
+)
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
@@ -26,12 +32,15 @@ from .const import (
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    GRAPHQL_URL,
     MUTATION_SET_VEHICLE_PREFS,
     QUERY_ALL_DATA,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# After the CDN keeps refusing requests, stop polling for this long so a block
+# can lapse instead of being fed
+EDGE_BLOCK_BACKOFF = 3600  # seconds
 
 
 class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -59,6 +68,8 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._token_expiry: int = entry.data.get(CONF_TOKEN_EXPIRY, 0)  # Unix timestamp
         # The energy coordinators share this token, so refreshes must not race
         self._token_lock = asyncio.Lock()
+        # time.monotonic() before which polling is paused after a CDN block
+        self._blocked_until: float = 0.0
 
     # ── Public helpers ─────────────────────────────────────────────────────────
 
@@ -133,8 +144,8 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Execute a GraphQL mutation and return the response data."""
         await self._ensure_valid_token()
 
-        async with self._session.post(
-            GRAPHQL_URL,
+        async with async_post(
+            self._session,
             json={"query": mutation, "variables": variables},
             headers={
                 "Authorization": f"Bearer {self._token}",
@@ -218,15 +229,33 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Shared by the EV and energy coordinators. Raises UpdateFailed on API or
         connection errors and ConfigEntryAuthFailed if the API key is rejected.
         """
+        remaining = self._blocked_until - time.monotonic()
+        if remaining > 0:
+            raise UpdateFailed(
+                "E.ON Next's CDN is blocking requests; not trying again for "
+                f"{int(remaining // 60) + 1} min"
+            )
+
         try:
             await self._ensure_valid_token()
-            return await self._graphql_query(query, variables or {}, retried=False)
+            data = await self._graphql_query(query, variables or {}, retried=False)
         except ConfigEntryAuthFailed:
             raise
         except aiohttp.ClientConnectionError as err:
             raise UpdateFailed(f"Cannot connect to E.ON Next: {err}") from err
         except aiohttp.ClientResponseError as err:
+            if is_edge_block(err.status, err.headers or {}):
+                # Retries on fresh connections already failed in async_post
+                self._blocked_until = time.monotonic() + EDGE_BLOCK_BACKOFF
+                _LOGGER.warning(
+                    "E.ON Next's CDN is still blocking requests after retrying; "
+                    "pausing for %s min",
+                    EDGE_BLOCK_BACKOFF // 60,
+                )
             raise UpdateFailed(f"E.ON Next API error {err.status}: {err.message}") from err
+
+        self._blocked_until = 0.0
+        return data
 
     async def _graphql_query(
         self, query: str, variables: dict[str, Any], retried: bool
@@ -238,8 +267,8 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "Content-Type": "application/json",
         }
 
-        async with self._session.post(
-            GRAPHQL_URL, json=payload, headers=headers
+        async with async_post(
+            self._session, json=payload, headers=headers
         ) as response:
             if response.status == 401 and not retried:
                 # Token rejected mid-session — refresh once and retry

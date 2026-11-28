@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
 from .const import GRAPHQL_URL, MUTATION_OBTAIN_TOKEN, QUERY_ACCOUNTS
 
 _LOGGER = logging.getLogger(__name__)
+
+# How many times a request is repeated, on a fresh connection, after the CDN
+# in front of E.ON Next refuses it
+_EDGE_BLOCK_RETRIES = 2
 
 # Enough of an error page to tell a WAF block from a rate limit or a Kraken
 # message, without dumping a whole HTML page into the log
@@ -22,11 +29,69 @@ _DIAGNOSTIC_HEADERS = (
     "Content-Type",
     "X-Amzn-ErrorType",
     "X-Amzn-RequestId",
+    # Which CloudFront edge answered, to spot a single bad edge
+    "X-Amz-Cf-Pop",
+    "X-Amz-Cf-Id",
+    "X-Cache",
 )
 
 
 class InvalidAuthError(Exception):
     """Raised when E.ON Next rejects the API key."""
+
+
+def is_edge_block(status: int, headers: Any) -> bool:
+    """Return True for a 403 from the CDN rather than from the Kraken API.
+
+    Kraken answers errors with JSON; a CloudFront/WAF block is an HTML page.
+    """
+    return status == 403 and "json" not in headers.get("Content-Type", "").lower()
+
+
+@asynccontextmanager
+async def async_post(
+    session: aiohttp.ClientSession,
+    *,
+    json: dict[str, Any],
+    headers: dict[str, str],
+) -> AsyncIterator[aiohttp.ClientResponse]:
+    """POST to the GraphQL endpoint, retrying a CDN block on a fresh connection.
+
+    On 2026-11-28 every request from a running Home Assistant got a CloudFront
+    403 for 11 hours while curl from the same host was fine, and only a restart
+    fixed it. HA's shared session keeps pooled connections and cached DNS
+    answers between integration reloads, so a bad edge could stick. On a CDN
+    block this closes that connection, drops the cached DNS answer and tries
+    again, so the next attempt resolves and connects afresh.
+    """
+    for attempt in range(_EDGE_BLOCK_RETRIES + 1):
+        response = await session.post(GRAPHQL_URL, json=json, headers=headers)
+        if attempt < _EDGE_BLOCK_RETRIES and is_edge_block(
+            response.status, response.headers
+        ):
+            _LOGGER.warning(
+                "E.ON Next request blocked by its CDN (HTTP 403, attempt %s of %s); "
+                "retrying on a new connection. Edge: %s",
+                attempt + 1,
+                _EDGE_BLOCK_RETRIES + 1,
+                {
+                    name: response.headers[name]
+                    for name in _DIAGNOSTIC_HEADERS
+                    if name.startswith(("X-Amz-Cf", "X-Cache")) and name in response.headers
+                },
+            )
+            # close() drops the connection instead of returning it to the pool
+            response.close()
+            connector = session.connector
+            if isinstance(connector, aiohttp.TCPConnector):
+                parts = urlsplit(GRAPHQL_URL)
+                connector.clear_dns_cache(parts.hostname, parts.port or 443)
+            continue
+        try:
+            yield response
+        finally:
+            response.release()
+        return
 
 
 async def async_check_response(response: aiohttp.ClientResponse, request: str) -> None:
@@ -75,8 +140,8 @@ async def async_obtain_token(
 
     Returns (token, expiry) where expiry is a Unix timestamp.
     """
-    async with session.post(
-        GRAPHQL_URL,
+    async with async_post(
+        session,
         json={
             "query": MUTATION_OBTAIN_TOKEN,
             "variables": {"input": {"APIKey": api_key}},
@@ -101,8 +166,8 @@ async def async_get_account_number(
     session: aiohttp.ClientSession, token: str
 ) -> str:
     """Return the first account number visible to this token."""
-    async with session.post(
-        GRAPHQL_URL,
+    async with async_post(
+        session,
         json={"query": QUERY_ACCOUNTS},
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     ) as response:
