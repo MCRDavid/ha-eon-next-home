@@ -13,8 +13,13 @@ from homeassistant.const import CONF_API_KEY
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
-from .auth import InvalidAuthError, async_get_account_number, async_obtain_token
+from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_token
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
@@ -40,6 +45,11 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    def __init__(self) -> None:
+        """Initialise flow state."""
+        self._auth_data: dict[str, Any] = {}
+        self._account_numbers: list[str] = []
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> EonNextHomeOptionsFlow:
@@ -55,19 +65,38 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             auth_data = await self._try_authenticate(user_input[CONF_API_KEY], errors)
             if auth_data is not None:
-                # Prevent the same account being added twice
-                await self.async_set_unique_id(auth_data[CONF_ACCOUNT_NUMBER])
-                self._abort_if_unique_id_configured()
-
-                return self.async_create_entry(
-                    title=f"E.ON Next Home ({auth_data[CONF_ACCOUNT_NUMBER]})",
-                    data=auth_data,
-                )
+                self._auth_data = auth_data
+                if len(self._account_numbers) == 1:
+                    return await self._async_create_entry(self._account_numbers[0])
+                return await self.async_step_account()
 
         return self.async_show_form(
             step_id="user",
             data_schema=STEP_USER_DATA_SCHEMA,
             errors=errors,
+        )
+
+    async def async_step_account(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Let the user pick which account to use when the login has several."""
+        if user_input is not None:
+            return await self._async_create_entry(user_input[CONF_ACCOUNT_NUMBER])
+
+        return self.async_show_form(
+            step_id="account",
+            data_schema=self._account_schema(self._account_numbers[0]),
+        )
+
+    async def _async_create_entry(self, account_number: str) -> FlowResult:
+        """Create the entry for the chosen account."""
+        # Prevent the same account being added twice
+        await self.async_set_unique_id(account_number)
+        self._abort_if_unique_id_configured()
+
+        return self.async_create_entry(
+            title=f"E.ON Next Home ({account_number})",
+            data={**self._auth_data, CONF_ACCOUNT_NUMBER: account_number},
         )
 
     async def async_step_reauth(
@@ -87,8 +116,9 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             auth_data = await self._try_authenticate(user_input[CONF_API_KEY], errors)
             if auth_data is not None:
                 # Don't let the user swap the entry over to a different account
-                await self.async_set_unique_id(auth_data[CONF_ACCOUNT_NUMBER])
-                self._abort_if_unique_id_mismatch(reason="wrong_account")
+                if reauth_entry.data[CONF_ACCOUNT_NUMBER] not in self._account_numbers:
+                    return self.async_abort(reason="wrong_account")
+                auth_data[CONF_ACCOUNT_NUMBER] = reauth_entry.data[CONF_ACCOUNT_NUMBER]
 
                 # Replace (not merge) the data so pre-API-key credentials are dropped
                 data = dict(auth_data)
@@ -103,6 +133,50 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Switch an existing entry to another account on the same login."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        if not self._account_numbers:
+            auth_data = await self._try_authenticate(entry.data.get(CONF_API_KEY, ""), errors)
+            if auth_data is None:
+                return self.async_abort(reason=errors.get("base", "unknown"))
+
+        if user_input is not None:
+            account_number = user_input[CONF_ACCOUNT_NUMBER]
+            await self.async_set_unique_id(account_number)
+            self._abort_if_unique_id_configured()
+            data = {**entry.data, CONF_ACCOUNT_NUMBER: account_number}
+            # The cached device belongs to the old account
+            data.pop(CONF_DEVICE_ID, None)
+            return self.async_update_reload_and_abort(
+                entry,
+                unique_id=account_number,
+                title=f"E.ON Next Home ({account_number})",
+                data=data,
+            )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self._account_schema(entry.data[CONF_ACCOUNT_NUMBER]),
+        )
+
+    def _account_schema(self, default: str) -> vol.Schema:
+        """Dropdown of the accounts this login can see."""
+        return vol.Schema(
+            {
+                vol.Required(CONF_ACCOUNT_NUMBER, default=default): SelectSelector(
+                    SelectSelectorConfig(
+                        options=self._account_numbers,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            }
+        )
+
     async def _try_authenticate(
         self, api_key: str, errors: dict[str, str]
     ) -> dict[str, Any] | None:
@@ -111,7 +185,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         session = async_get_clientsession(self.hass)
         try:
             token, expiry = await async_obtain_token(session, api_key)
-            account_number = await async_get_account_number(session, token)
+            self._account_numbers = await async_get_account_numbers(session, token)
         except aiohttp.ClientConnectionError:
             errors["base"] = "cannot_connect"
         except InvalidAuthError as err:
@@ -125,7 +199,6 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_API_KEY: api_key,
                 CONF_TOKEN: token,
                 CONF_TOKEN_EXPIRY: expiry,
-                CONF_ACCOUNT_NUMBER: account_number,
             }
         return None
 
