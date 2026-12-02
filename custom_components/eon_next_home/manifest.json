@@ -1,12 +1,13 @@
 {
   "domain": "eon_next_home",
   "name": "E.ON Next Home",
-  "version": "1.4.0",
+  "categories": ["energy.meters_monitoring", "energy.ev_charging"],
+  "codeowners": ["@callumeveratt"],
   "config_flow": true,
-  "documentation": "https://github.com/callumeveratt/ha-eon-next-home/README.md",
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/callumeveratt/ha-eon-next-home",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/callumeveratt/ha-eon-next-home/issues",
   "requirements": [],
-  "dependencies": ["recorder"],
-  "codeowners": ["@callumeveratt"],
-  "iot_class": "cloud_polling"
+  "version": "1.4.0"
 }
