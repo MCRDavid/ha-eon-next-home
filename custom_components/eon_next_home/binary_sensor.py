@@ -128,7 +128,8 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         for d in (self.coordinator.data or {}).get("plannedDispatches") or []:
             start = dt_util.parse_datetime(d.get("start") or "")
             end = dt_util.parse_datetime(d.get("end") or "")
-            if start and end:
+            # Skip slots without a UTC offset: they can't be compared with an aware "now".
+            if start and end and start.tzinfo and end.tzinfo:
                 slots.append((start, end))
         return sorted(slots)
 

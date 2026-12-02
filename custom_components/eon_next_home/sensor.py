@@ -50,14 +50,21 @@ def _dispatches(data: dict) -> list[dict]:
     return data.get("plannedDispatches") or []
 
 
+def _slot_kwh(delta: Any) -> float | None:
+    """kWh for one slot, or None if the value is missing or not numeric."""
+    try:
+        return round(abs(float(delta)), 2)
+    except (TypeError, ValueError):
+        return None
+
+
 def _dispatch_attrs(data: dict) -> dict[str, Any]:
-    """Every planned dispatch slot, not just the first start and last end.
-    """
+    """Every planned dispatch slot, not just the first start and last end."""
     slots = [
         {
             "start": d.get("start"),
             "end": d.get("end"),
-            "energy_kwh": round(abs(float(d["delta"])), 2) if d.get("delta") not in (None, "") else None,
+            "energy_kwh": _slot_kwh(d.get("delta")),
             "source": (d.get("meta") or {}).get("source"),
         }
         for d in _dispatches(data)
