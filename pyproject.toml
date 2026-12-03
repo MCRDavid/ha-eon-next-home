@@ -1,0 +1,10 @@
+[tool.mutmut]
+# Mutation testing: see scripts/mutate.sh and tests/README.md.
+source_paths = [
+    "custom_components/eon_next_home/__init__.py",
+    "custom_components/eon_next_home/auth.py",
+    "custom_components/eon_next_home/coordinator.py",
+    "custom_components/eon_next_home/energy.py",
+]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["pytest.ini", "custom_components/", "tests/"]

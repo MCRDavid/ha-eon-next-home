@@ -1,0 +1,5 @@
+# Test dependencies. pytest-homeassistant-custom-component pins the matching
+# homeassistant release, so bump this to follow HA (the user's HA is 2026.10.x).
+pytest-homeassistant-custom-component
+pytest-cov
+mutmut>=3

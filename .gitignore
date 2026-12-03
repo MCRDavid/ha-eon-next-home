@@ -13,3 +13,9 @@ desktop.ini
 
 # Probe output (redacted API responses)
 scripts/probe/output/
+
+# Test / mutation testing output
+.coverage
+htmlcov/
+mutants/
+.pytest_cache/

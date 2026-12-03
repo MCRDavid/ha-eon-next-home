@@ -1,0 +1,1069 @@
+"""Focused tests for auth.py, coordinator.py and the setup/unload wiring in __init__.py.
+
+Unlike test_edge_block.py and test_http_errors.py, which run real requests against a
+local server, these use a scripted fake session so each branch (and each message,
+header, argument and boundary) is pinned down exactly. They exist to kill the mutants
+mutmut finds in these modules.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import timedelta
+from unittest.mock import AsyncMock, MagicMock, call, patch
+from urllib.parse import urlsplit
+
+import aiohttp
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.aiohttp_client import SERVER_SOFTWARE
+from homeassistant.helpers.update_coordinator import UpdateFailed
+from multidict import CIMultiDict
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+import custom_components.eon_next_home as integration
+from custom_components.eon_next_home import auth
+from custom_components.eon_next_home import coordinator as coord_mod
+from custom_components.eon_next_home.const import (
+    CONF_DEVICE_ID,
+    CONF_SCAN_INTERVAL,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    GRAPHQL_URL,
+    MUTATION_OBTAIN_TOKEN,
+    MUTATION_SET_VEHICLE_PREFS,
+    QUERY_ACCOUNTS,
+    QUERY_ALL_DATA,
+)
+
+from test_energy import FakeKraken, _no_sleep
+
+ACCOUNT = "A-1234ABCD"
+HTML_HEADERS = {"Content-Type": "text/html", "Server": "CloudFront"}
+
+
+# ── Fakes ──────────────────────────────────────────────────────────────────────
+
+
+class _Unreadable:
+    """A body that cannot be read."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+
+class FakeResponse:
+    """Just enough of aiohttp.ClientResponse for auth.py and coordinator.py."""
+
+    REASONS = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 418: "I'm a teapot", 500: "Server Error"}
+
+    def __init__(self, status=200, headers=None, body="", json_data=None) -> None:
+        self.status = status
+        self.headers = CIMultiDict(headers or {})
+        self.reason = self.REASONS.get(status, "Unknown")
+        self.ok = status < 400
+        self.request_info = MagicMock(name="request_info")
+        self.history = ()
+        self._body = body
+        self._json = json_data
+        self.closed = False
+        self.released = False
+        self.text_reads = 0
+
+    async def text(self) -> str:
+        self.text_reads += 1
+        if isinstance(self._body, _Unreadable):
+            raise self._body.error
+        return self._body
+
+    async def json(self) -> dict:
+        return self._json
+
+    def close(self) -> None:
+        self.closed = True
+
+    def release(self) -> None:
+        self.released = True
+
+
+def _blocked(**extra_headers) -> FakeResponse:
+    return FakeResponse(403, {**HTML_HEADERS, **extra_headers}, body="<html>403 ERROR Request blocked</html>")
+
+
+def _ok(data=None, **extra) -> FakeResponse:
+    return FakeResponse(200, json_data={"data": data if data is not None else {}, **extra})
+
+
+class FakeSession:
+    """Serves queued responses to post() and records each request."""
+
+    def __init__(self, *responses: FakeResponse, connector=None) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple] = []
+        self.connector = connector
+        self.closed = False
+
+    async def post(self, url, json=None, headers=None) -> FakeResponse:
+        self.calls.append((url, json, headers))
+        return self.responses.pop(0)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+# ── auth.create_session / set_cookie_names / is_edge_block ─────────────────────
+
+
+async def test_create_session_is_private_and_cookieless() -> None:
+    first, second = auth.create_session(), auth.create_session()
+    try:
+        assert isinstance(first, aiohttp.ClientSession)
+        assert isinstance(first.cookie_jar, aiohttp.DummyCookieJar)
+        assert isinstance(first.connector, aiohttp.TCPConnector)
+        assert first.connector_owner  # closing the session closes its connections
+        assert first.headers["User-Agent"] == SERVER_SOFTWARE
+        assert first.connector is not second.connector  # nothing shared between sessions
+    finally:
+        await first.close()
+        await second.close()
+
+
+def test_set_cookie_names_returns_names_only() -> None:
+    headers = CIMultiDict([("Set-Cookie", "sid=secret-value; Path=/"), ("set-cookie", " other = x")])
+    assert auth.set_cookie_names(headers) == ["sid", "other"]
+    assert auth.set_cookie_names(CIMultiDict({"Content-Type": "text/html"})) == []
+
+
+@pytest.mark.parametrize(
+    "status, content_type, expected",
+    [
+        (403, "text/html", True),
+        (403, "text/html; charset=utf-8", True),
+        (403, None, True),
+        (403, "application/json", False),
+        (403, "Application/JSON; charset=utf-8", False),
+        (403, "application/graphql-response+json", False),
+        (401, "text/html", False),
+        (429, "text/html", False),
+        (500, "text/html", False),
+        (200, "text/html", False),
+    ],
+)
+def test_is_edge_block(status, content_type, expected) -> None:
+    headers = CIMultiDict({"Content-Type": content_type} if content_type else {})
+    assert auth.is_edge_block(status, headers) is expected
+
+
+def test_is_edge_block_also_reads_a_plain_dict_of_headers() -> None:
+    """The coordinator passes `{}` when an error carries no headers."""
+    assert auth.is_edge_block(403, {"Content-Type": "application/json"}) is False
+    assert auth.is_edge_block(403, {"Content-Type": "text/html"}) is True
+    assert auth.is_edge_block(403, {}) is True
+
+
+# ── auth.async_post ────────────────────────────────────────────────────────────
+
+
+async def test_post_sends_once_and_releases_the_response() -> None:
+    response = _ok()
+    session = FakeSession(response)
+    async with auth.async_post(session, json={"q": 1}, headers={"H": "v"}) as got:
+        assert got is response
+        assert not response.released
+    assert response.released
+    assert session.calls == [(GRAPHQL_URL, {"q": 1}, {"H": "v"})]
+
+
+async def test_post_releases_the_response_even_if_the_body_raises() -> None:
+    response = _ok()
+    with pytest.raises(RuntimeError):
+        async with auth.async_post(FakeSession(response), json={}, headers={}):
+            raise RuntimeError("boom")
+    assert response.released
+
+
+async def test_post_logs_cookie_names_but_never_values(caplog) -> None:
+    response = _ok()
+    response.headers.add("Set-Cookie", "sid=topsecret; Path=/")
+    with caplog.at_level(logging.DEBUG, logger=auth.__name__):
+        async with auth.async_post(FakeSession(response), json={}, headers={}):
+            pass
+    assert "E.ON Next response set cookies (names only): ['sid']" in caplog.messages
+    assert "topsecret" not in caplog.text
+
+
+async def test_post_is_quiet_when_no_cookies_are_set(caplog) -> None:
+    with caplog.at_level(logging.DEBUG, logger=auth.__name__):
+        async with auth.async_post(FakeSession(_ok()), json={}, headers={}):
+            pass
+    assert caplog.messages == []
+
+
+async def test_post_retries_a_cdn_block_on_a_fresh_connection(caplog) -> None:
+    connector = MagicMock(spec=aiohttp.TCPConnector)
+    first = _blocked(**{"X-Amz-Cf-Pop": "LHR1", "X-Amz-Cf-Id": "id1", "X-Cache": "Error", "X-Other": "no"})
+    first.headers.add("Set-Cookie", "sid=secret")
+    second = _blocked()
+    final = _ok({"ok": 1})
+    session = FakeSession(first, second, final, connector=connector)
+
+    with caplog.at_level(logging.WARNING, logger=auth.__name__):
+        async with auth.async_post(session, json={"q": 1}, headers={"H": "v"}) as got:
+            assert got is final
+
+    assert len(session.calls) == 3
+    assert all(c == (GRAPHQL_URL, {"q": 1}, {"H": "v"}) for c in session.calls)
+    assert first.closed and second.closed and not final.closed
+    assert final.released and not first.released
+    host = urlsplit(GRAPHQL_URL).hostname
+    assert connector.clear_dns_cache.call_args_list == [call(host, 443), call(host, 443)]
+    assert caplog.messages == [
+        "E.ON Next request blocked by its CDN (HTTP 403, attempt 1 of 3); retrying on a new "
+        "connection. Edge: {'X-Amz-Cf-Pop': 'LHR1', 'X-Amz-Cf-Id': 'id1', 'X-Cache': 'Error'}; "
+        "cookies set (names only): ['sid']",
+        "E.ON Next request blocked by its CDN (HTTP 403, attempt 2 of 3); retrying on a new "
+        "connection. Edge: {}; cookies set (names only): []",
+    ]
+    assert "secret" not in caplog.text
+
+
+async def test_post_clears_dns_for_the_urls_own_port() -> None:
+    connector = MagicMock(spec=aiohttp.TCPConnector)
+    session = FakeSession(_blocked(), _ok(), connector=connector)
+    with patch.object(auth, "GRAPHQL_URL", "https://example.test:8443/v1/graphql/"):
+        async with auth.async_post(session, json={}, headers={}):
+            pass
+    connector.clear_dns_cache.assert_called_once_with("example.test", 8443)
+
+
+async def test_post_copes_with_a_connector_that_has_no_dns_cache() -> None:
+    session = FakeSession(_blocked(), _ok(), connector=MagicMock())  # not a TCPConnector
+    async with auth.async_post(session, json={}, headers={}) as got:
+        assert got.status == 200
+    assert session.connector.method_calls == []
+
+
+async def test_post_hands_back_the_block_after_the_last_retry() -> None:
+    responses = [_blocked(), _blocked(), _blocked(), _ok()]
+    session = FakeSession(*responses)
+    async with auth.async_post(session, json={}, headers={}) as got:
+        assert got is responses[2]  # the third attempt is not retried again
+    assert len(session.calls) == 3
+    assert responses[0].closed and responses[1].closed
+    assert not responses[2].closed and responses[2].released
+    assert responses[3] in session.responses  # never requested
+
+
+async def test_post_does_not_retry_a_json_403() -> None:
+    forbidden = FakeResponse(403, {"Content-Type": "application/json"})
+    session = FakeSession(forbidden, _ok())
+    async with auth.async_post(session, json={}, headers={}) as got:
+        assert got is forbidden
+    assert len(session.calls) == 1
+
+
+# ── auth.async_check_response ──────────────────────────────────────────────────
+
+
+async def test_check_response_passes_a_good_response_without_reading_it() -> None:
+    response = _ok()
+    assert await auth.async_check_response(response, "anything") is None
+    assert response.text_reads == 0
+
+
+async def test_check_response_raises_with_status_message_and_logs(caplog) -> None:
+    response = FakeResponse(
+        418,
+        {"Retry-After": "30", "Server": "teapot", "X-Unrelated": "no", "X-Kraken-Correlation-ID": "cid"},
+        body="short\n  and   stout",
+    )
+    response.headers.add("Set-Cookie", "a=1")
+    with caplog.at_level(logging.WARNING, logger=auth.__name__):
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await auth.async_check_response(response, "tea lookup")
+
+    err = exc.value
+    assert err.status == 418
+    assert err.message == "I'm a teapot during tea lookup: short and stout"
+    assert err.request_info is response.request_info
+    assert err.history == response.history
+    assert err.headers is response.headers
+    assert caplog.messages == [
+        "E.ON Next tea lookup returned HTTP 418 I'm a teapot; headers "
+        "{'X-Kraken-Correlation-ID': 'cid', 'Retry-After': '30', 'Server': 'teapot'}; "
+        "cookies set (names only): ['a']; body: short and stout"
+    ]
+
+
+async def test_check_response_truncates_the_body_at_500_characters(caplog) -> None:
+    with pytest.raises(aiohttp.ClientResponseError) as exc:
+        await auth.async_check_response(FakeResponse(500, body="x" * 501), "q")
+    assert exc.value.message == "Server Error during q: " + "x" * 500
+    with pytest.raises(aiohttp.ClientResponseError) as exc:
+        await auth.async_check_response(FakeResponse(500, body="y" * 500), "q")
+    assert exc.value.message == "Server Error during q: " + "y" * 500
+
+
+async def test_check_response_says_when_the_body_is_empty(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger=auth.__name__):
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await auth.async_check_response(FakeResponse(500, body="  \n "), "q")
+    assert exc.value.message == "Server Error during q: <empty body>"
+    assert caplog.messages[0].endswith("body: <empty>")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [aiohttp.ClientPayloadError("connection dropped"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")],
+)
+async def test_check_response_survives_an_unreadable_body(error) -> None:
+    with pytest.raises(aiohttp.ClientResponseError) as exc:
+        await auth.async_check_response(FakeResponse(500, body=_Unreadable(error)), "q")
+    assert f"<unreadable body: {error}>" in exc.value.message
+
+
+# ── auth.async_obtain_token / async_get_account_numbers ────────────────────────
+
+
+def _token_json(token="t", exp=42):
+    return {"data": {"obtainKrakenToken": {"token": token, "payload": {"exp": exp}}}}
+
+
+async def test_obtain_token_exchanges_the_key() -> None:
+    session = FakeSession(FakeResponse(200, json_data=_token_json("tok", "1234")))
+    token, expiry = await auth.async_obtain_token(session, "sk_live")
+    assert (token, expiry) == ("tok", 1234)
+    assert isinstance(expiry, int)
+    assert session.calls == [
+        (
+            GRAPHQL_URL,
+            {"query": MUTATION_OBTAIN_TOKEN, "variables": {"input": {"APIKey": "sk_live"}}},
+            {"Content-Type": "application/json"},
+        )
+    ]
+
+
+async def test_obtain_token_reports_http_errors_as_a_token_exchange() -> None:
+    with pytest.raises(aiohttp.ClientResponseError, match="during token exchange"):
+        await auth.async_obtain_token(FakeSession(FakeResponse(500, body="oops")), "k")
+
+
+@pytest.mark.parametrize(
+    "payload, message",
+    [
+        ({"errors": [{"message": "bad key"}, {}], "data": None}, "bad key; unknown"),
+        ({"errors": [{"message": "bad key"}], **_token_json()}, "bad key"),  # an error wins over data
+        ({"data": {"obtainKrakenToken": None}}, ""),
+        ({"data": None}, ""),
+        ({}, ""),
+    ],
+)
+async def test_obtain_token_rejects_a_key_that_gives_no_token(payload, message) -> None:
+    with pytest.raises(auth.InvalidAuthError) as exc:
+        await auth.async_obtain_token(FakeSession(FakeResponse(200, json_data=payload)), "k")
+    assert str(exc.value) == message
+
+
+async def test_account_numbers_lists_every_account_with_a_number() -> None:
+    accounts = [{"number": "A-1"}, {"number": None}, {}, {"number": "A-2"}]
+    session = FakeSession(FakeResponse(200, json_data={"data": {"viewer": {"accounts": accounts}}}))
+    assert await auth.async_get_account_numbers(session, "tok") == ["A-1", "A-2"]
+    assert session.calls == [
+        (
+            GRAPHQL_URL,
+            {"query": QUERY_ACCOUNTS},
+            {"Authorization": "Bearer tok", "Content-Type": "application/json"},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": {"viewer": {"accounts": []}}},
+        {"data": {"viewer": {"accounts": [{"number": None}]}}},
+        {"data": {"viewer": {"accounts": None}}},
+        {"data": {"viewer": None}},
+        {"data": None},
+        {},
+    ],
+)
+async def test_account_numbers_needs_at_least_one_account(payload) -> None:
+    with pytest.raises(auth.InvalidAuthError, match="^No E.ON Next accounts found for this API key$"):
+        await auth.async_get_account_numbers(FakeSession(FakeResponse(200, json_data=payload)), "tok")
+
+
+async def test_account_numbers_reports_http_errors_as_an_account_lookup() -> None:
+    with pytest.raises(aiohttp.ClientResponseError, match="during account lookup"):
+        await auth.async_get_account_numbers(FakeSession(FakeResponse(500)), "tok")
+
+
+# ── Coordinator ────────────────────────────────────────────────────────────────
+
+BASE_DATA = {
+    "account_number": ACCOUNT,
+    "api_key": "sk_live_test",
+    "token": "tok",
+    "token_expiry": 0,  # replaced with a time well in the future below
+    "device_id": "DEV1",
+}
+
+
+@pytest.fixture
+async def make_coord(hass):
+    """Build real coordinators and close every session they open."""
+    coords = []
+    sessions = []
+
+    def factory(entry=None, data=None, options=None):
+        if entry is None:
+            entry = MockConfigEntry(
+                domain=DOMAIN,
+                unique_id=ACCOUNT,
+                options=options or {},
+                data=data if data is not None else {**BASE_DATA, "token_expiry": int(time.time()) + 10_000},
+            )
+            entry.add_to_hass(hass)
+        coord = coord_mod.EonNextEVCoordinator(hass, entry)
+        coords.append(coord)
+        sessions.append(coord._session)
+        return coord
+
+    yield factory
+    for session in sessions + [c._session for c in coords]:
+        await session.close()
+
+
+async def test_coordinator_reads_its_settings_from_the_entry(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 7})
+    assert coord.name == DOMAIN
+    assert coord.update_interval == timedelta(minutes=7)
+    assert coord.account_number == ACCOUNT
+    assert coord.device_id == "DEV1"
+    assert coord._api_key == "sk_live_test"
+    assert coord._token == "tok"
+    assert coord._token_expiry > time.time()
+
+
+async def test_coordinator_defaults_for_an_old_entry(make_coord) -> None:
+    coord = make_coord(data={"account_number": ACCOUNT})
+    assert coord.update_interval == timedelta(minutes=DEFAULT_SCAN_INTERVAL)
+    assert coord.device_id is None
+    assert coord._api_key is None
+    assert coord._token == ""
+    assert coord._token_expiry == 0
+
+
+async def test_coordinator_has_its_own_cookieless_session(make_coord) -> None:
+    first, second = make_coord(), make_coord()
+    assert isinstance(first._session, aiohttp.ClientSession)
+    assert isinstance(first._session.cookie_jar, aiohttp.DummyCookieJar)
+    assert first._session.connector is not second._session.connector
+
+
+async def test_the_cdn_pause_lives_in_hass_data_so_a_retried_setup_keeps_it(hass, make_coord) -> None:
+    coord = make_coord()
+    assert coord._blocked_until == 0.0
+
+    coord._blocked_until = 1234.5
+    assert hass.data[coord_mod._EDGE_BLOCK_KEY] == {coord._entry.entry_id: 1234.5}
+    assert coord._blocked_until == 1234.5
+    # A new coordinator for the same entry (a retried setup) sees the same pause...
+    assert make_coord(entry=coord._entry)._blocked_until == 1234.5
+    # ...and another entry does not
+    assert make_coord()._blocked_until == 0.0
+
+    coord._blocked_until = 0.0
+    assert coord._entry.entry_id not in hass.data[coord_mod._EDGE_BLOCK_KEY]
+    assert coord._blocked_until == 0.0
+    coord._blocked_until = 0.0  # clearing twice is fine
+
+
+async def test_close_session_closes_it_and_ignores_event_arguments(make_coord) -> None:
+    coord = make_coord()
+    await coord.async_close_session(MagicMock(name="stop event"))
+    assert coord._session.closed
+
+
+async def test_reset_session_swaps_in_a_fresh_one_and_closes_the_old(make_coord) -> None:
+    coord = make_coord()
+    old = coord._session
+    await coord._async_reset_session()
+    assert coord._session is not old
+    assert old.closed
+    assert not coord._session.closed
+    assert isinstance(coord._session.cookie_jar, aiohttp.DummyCookieJar)
+
+
+# Token handling ------------------------------------------------------------------
+
+
+async def test_a_token_close_to_expiry_is_refreshed_first(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_ok({"x": 1}))
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refresh:
+        coord._token_expiry = int(time.time()) + 280  # within 5 minutes
+        await coord.async_graphql_query("q")
+        assert refresh.await_count == 1
+        coord._token_expiry = int(time.time()) + 3600
+        coord._session = FakeSession(_ok())
+        await coord.async_graphql_query("q")
+        assert refresh.await_count == 1  # not needed this time
+
+
+async def test_a_token_is_refreshed_from_exactly_five_minutes_before_it_expires(make_coord) -> None:
+    coord = make_coord()
+    coord._token_expiry = 1300
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refresh:
+        with patch.object(coord_mod.time, "time", return_value=999.5):
+            await coord._ensure_valid_token()
+        refresh.assert_not_awaited()
+        with patch.object(coord_mod.time, "time", return_value=1000.0):
+            await coord._ensure_valid_token()
+        refresh.assert_awaited_once()
+
+
+async def test_token_refresh_stores_and_persists_the_new_token(make_coord, caplog) -> None:
+    coord = make_coord()
+    expiry = int(time.time()) + 9999
+    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
+        coord_mod, "async_obtain_token", AsyncMock(return_value=("fresh", expiry))
+    ) as obtain:
+        await coord._do_token_refresh()
+    assert "E.ON Next access token refreshed successfully" in caplog.messages
+    obtain.assert_awaited_once_with(coord._session, "sk_live_test")
+    assert (coord._token, coord._token_expiry) == ("fresh", expiry)
+    assert coord._entry.data["token"] == "fresh"
+    assert coord._entry.data["token_expiry"] == expiry
+    assert coord._entry.data["api_key"] == "sk_live_test"  # the rest of the entry is kept
+
+
+async def test_token_refresh_without_an_api_key_asks_for_reauth(make_coord) -> None:
+    coord = make_coord(data={"account_number": ACCOUNT})
+    with pytest.raises(ConfigEntryAuthFailed) as exc:
+        await coord._do_token_refresh()
+    assert str(exc.value) == (
+        "E.ON Next no longer supports email/password sign-in. Re-authenticate with your account API key."
+    )
+
+
+async def test_token_refresh_turns_a_rejected_key_into_reauth(make_coord) -> None:
+    coord = make_coord()
+    boom = auth.InvalidAuthError("revoked")
+    with patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=boom)):
+        with pytest.raises(ConfigEntryAuthFailed, match="^E.ON Next rejected the API key: revoked$") as exc:
+            await coord._do_token_refresh()
+    assert exc.value.__cause__ is boom
+    assert coord._token == "tok"
+
+
+async def test_token_refresh_turns_a_dropped_connection_into_a_retry(make_coord) -> None:
+    coord = make_coord()
+    boom = aiohttp.ClientConnectionError("reset")
+    with patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=boom)):
+        with pytest.raises(UpdateFailed, match="^Token refresh failed — connection error: reset$") as exc:
+            await coord._do_token_refresh()
+    assert exc.value.__cause__ is boom
+
+
+# GraphQL queries ---------------------------------------------------------------------
+
+
+async def test_query_posts_the_query_with_a_bearer_token(make_coord) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(_ok({"a": 1}), _ok({"b": 2}))
+
+    assert await coord.async_graphql_query("query Q", {"v": 1}) == {"a": 1}
+    assert await coord.async_graphql_query("query R") == {"b": 2}
+
+    headers = {"Authorization": "Bearer tok", "Content-Type": "application/json"}
+    assert session.calls == [
+        (GRAPHQL_URL, {"query": "query Q", "variables": {"v": 1}}, headers),
+        (GRAPHQL_URL, {"query": "query R", "variables": {}}, headers),
+    ]
+
+
+async def test_query_with_no_data_gives_an_empty_dict(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(200, json_data={}))
+    assert await coord.async_graphql_query("q") == {}
+
+
+async def test_a_401_refreshes_the_token_and_retries_once(make_coord, caplog) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(FakeResponse(401), _ok({"ok": 1}))
+
+    async def refresh() -> None:
+        coord._token = "fresh"
+
+    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
+        coord, "_do_token_refresh", AsyncMock(side_effect=refresh)
+    ) as refreshed:
+        assert await coord.async_graphql_query("the query", {"v": 1}) == {"ok": 1}
+
+    assert refreshed.await_count == 1
+    assert [c[2]["Authorization"] for c in session.calls] == ["Bearer tok", "Bearer fresh"]
+    # The retry asks the same question
+    assert session.calls[0][1] == session.calls[1][1] == {"query": "the query", "variables": {"v": 1}}
+    assert "Got 401 from GraphQL; refreshing token and retrying" in caplog.messages
+
+
+async def test_a_second_401_is_an_error_not_another_retry(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(401), FakeResponse(401), _ok())
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        with pytest.raises(UpdateFailed, match="^E.ON Next API error 401: Unauthorized during GraphQL query"):
+            await coord.async_graphql_query("q")
+    assert refreshed.await_count == 1
+    assert len(coord._session.calls) == 2
+    assert coord._blocked_until == 0.0  # a 401 is not a CDN block
+
+
+async def test_an_expired_jwt_error_refreshes_and_retries_once(make_coord, caplog) -> None:
+    coord = make_coord()
+    expired = FakeResponse(200, json_data={"errors": [{"message": "Signature of JWT has Expired"}]})
+    session = coord._session = FakeSession(expired, _ok({"ok": 2}))
+    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
+        coord, "_do_token_refresh", AsyncMock()
+    ) as refreshed:
+        assert await coord.async_graphql_query("the query", {"v": 1}) == {"ok": 2}
+    assert refreshed.await_count == 1
+    assert session.calls[0][1] == session.calls[1][1] == {"query": "the query", "variables": {"v": 1}}
+    assert "JWT expired in GraphQL error; refreshing and retrying" in caplog.messages
+
+
+async def test_an_expired_jwt_that_stays_expired_is_reported(make_coord) -> None:
+    coord = make_coord()
+    expired = {"errors": [{"message": "token expired"}]}
+    coord._session = FakeSession(FakeResponse(200, json_data=expired), FakeResponse(200, json_data=expired))
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        with pytest.raises(UpdateFailed, match="^GraphQL errors: token expired$"):
+            await coord.async_graphql_query("q")
+    assert refreshed.await_count == 1
+    assert len(coord._session.calls) == 2
+
+
+async def test_other_graphql_errors_are_reported_without_a_retry(make_coord) -> None:
+    coord = make_coord()
+    errors = {"errors": [{"message": "bad field"}, {}, {"message": "again"}]}
+    coord._session = FakeSession(FakeResponse(200, json_data=errors), _ok())
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        with pytest.raises(UpdateFailed, match="^GraphQL errors: bad field; unknown; again$"):
+            await coord.async_graphql_query("q")
+    refreshed.assert_not_awaited()
+    assert len(coord._session.calls) == 1
+
+
+async def test_a_graphql_error_without_a_message_is_not_taken_for_expiry(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(200, json_data={"errors": [{}]}), _ok())
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        with pytest.raises(UpdateFailed, match="^GraphQL errors: unknown$"):
+            await coord.async_graphql_query("q")
+    refreshed.assert_not_awaited()
+
+
+# Failure handling and the CDN pause ----------------------------------------------------
+
+
+async def test_a_dropped_connection_becomes_an_update_failure(make_coord) -> None:
+    coord = make_coord()
+    boom = aiohttp.ClientConnectionError("reset by peer")
+    with patch.object(coord, "_graphql_query", AsyncMock(side_effect=boom)):
+        with pytest.raises(UpdateFailed, match="^Cannot connect to E.ON Next: reset by peer$") as exc:
+            await coord.async_graphql_query("q")
+    assert exc.value.__cause__ is boom
+
+
+async def test_a_rejected_key_is_passed_through_untouched(make_coord) -> None:
+    coord = make_coord()
+    boom = ConfigEntryAuthFailed("revoked")
+    with patch.object(coord, "_graphql_query", AsyncMock(side_effect=boom)):
+        with pytest.raises(ConfigEntryAuthFailed) as exc:
+            await coord.async_graphql_query("q")
+    assert exc.value is boom
+
+
+def _response_error(status, content_type="text/html", headers=True):
+    return aiohttp.ClientResponseError(
+        MagicMock(),
+        (),
+        status=status,
+        message="msg",
+        headers=CIMultiDict({"Content-Type": content_type}) if headers else None,
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_response_error(500), _response_error(429), _response_error(403, "application/json")],
+)
+async def test_an_ordinary_http_error_does_not_pause_polling(make_coord, error) -> None:
+    coord = make_coord()
+    session = coord._session
+    with patch.object(coord, "_graphql_query", AsyncMock(side_effect=error)):
+        with pytest.raises(UpdateFailed, match=f"^E.ON Next API error {error.status}: msg$") as exc:
+            await coord.async_graphql_query("q")
+    assert exc.value.__cause__ is error
+    assert coord._blocked_until == 0.0
+    assert coord._session is session  # and the session is kept
+
+
+@pytest.mark.parametrize("headers", [True, False])  # a None headers attribute counts as HTML
+async def test_a_cdn_block_pauses_polling_and_swaps_the_session(make_coord, caplog, headers) -> None:
+    coord = make_coord()
+    old = coord._session
+    before = time.monotonic()
+    with patch.object(coord, "_graphql_query", AsyncMock(side_effect=_response_error(403, headers=headers))):
+        with caplog.at_level(logging.WARNING, logger=coord_mod.__name__):
+            with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: msg$"):
+                await coord.async_graphql_query("q")
+    after = time.monotonic()
+
+    assert before + coord_mod.EDGE_BLOCK_BACKOFF <= coord._blocked_until <= after + coord_mod.EDGE_BLOCK_BACKOFF
+    assert coord_mod.EDGE_BLOCK_BACKOFF == 3600
+    assert old.closed and coord._session is not old and not coord._session.closed
+    assert "E.ON Next's CDN is still blocking requests after retrying; pausing for 60 min" in caplog.messages
+
+
+async def test_polling_stays_paused_without_sending_anything(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_ok())
+    coord._blocked_until = time.monotonic() + 600.5  # about ten and a bit minutes left
+
+    with pytest.raises(UpdateFailed, match="^E.ON Next's CDN is blocking requests; not trying again for 11 min$"):
+        await coord.async_graphql_query("q")
+    assert coord._session.calls == []
+
+    coord._blocked_until = time.monotonic() + 59.5
+    with pytest.raises(UpdateFailed, match="for 1 min$"):
+        await coord.async_graphql_query("q")
+
+
+async def test_the_pause_is_over_exactly_at_its_deadline_and_not_a_moment_before(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_ok({"x": 1}))
+    with patch.object(coord_mod.time, "monotonic", return_value=5000.0):
+        coord._blocked_until = 5000.5  # half a second left still pauses, and rounds up to a minute
+        with pytest.raises(UpdateFailed, match="for 1 min$"):
+            await coord.async_graphql_query("q")
+        assert coord._session.calls == []
+
+        coord._blocked_until = 5000.0  # nothing left: go
+        assert await coord.async_graphql_query("q") == {"x": 1}
+
+
+async def test_polling_resumes_when_the_pause_ends_and_a_success_clears_it(hass, make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_ok({"fine": 1}))
+    coord._blocked_until = time.monotonic() - 1
+
+    assert await coord.async_graphql_query("q") == {"fine": 1}
+    assert coord._blocked_until == 0.0
+    assert coord._entry.entry_id not in hass.data[coord_mod._EDGE_BLOCK_KEY]
+
+
+async def test_three_blocked_requests_pause_a_retried_setup_too(hass, make_coord) -> None:
+    """End to end: retries fail, polling pauses, and the pause outlives the coordinator."""
+    coord = make_coord()
+    fake = coord._session = FakeSession(_blocked(), _blocked(), _blocked(), _ok(), connector=MagicMock())
+
+    with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: Forbidden during GraphQL query: "):
+        await coord.async_graphql_query("q")
+
+    assert len(fake.calls) == 3
+    assert fake.closed and coord._session is not fake
+    assert coord._blocked_until > time.monotonic() + 3500
+
+    retried = make_coord(entry=coord._entry)
+    retried._session = FakeSession(_ok())
+    with pytest.raises(UpdateFailed, match="blocking requests"):
+        await retried.async_graphql_query("q")
+    assert retried._session.calls == []
+
+
+# Mutations, snapshots and device info --------------------------------------------------
+
+
+async def test_mutations_post_and_return_the_data(make_coord) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(_ok({"done": True}), FakeResponse(200, json_data={}))
+
+    assert await coord.async_graphql_mutation("mutation M", {"input": 1}) == {"done": True}
+    assert await coord.async_graphql_mutation("mutation M", {}) == {}
+
+    assert session.calls[0] == (
+        GRAPHQL_URL,
+        {"query": "mutation M", "variables": {"input": 1}},
+        {"Authorization": "Bearer tok", "Content-Type": "application/json"},
+    )
+
+
+async def test_mutations_refresh_an_expiring_token_first(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_ok())
+    coord._token_expiry = 0
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refresh:
+        await coord.async_graphql_mutation("m", {})
+    assert refresh.await_count == 1
+
+
+async def test_mutation_errors_are_reported(make_coord) -> None:
+    coord = make_coord()
+    errors = {"errors": [{"message": "nope"}, {}]}
+    coord._session = FakeSession(FakeResponse(200, json_data=errors))
+    with pytest.raises(UpdateFailed, match="^GraphQL mutation failed: nope; unknown$"):
+        await coord.async_graphql_mutation("m", {})
+
+
+async def test_a_failed_mutation_response_is_reported_as_a_graphql_mutation(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(500))
+    with pytest.raises(aiohttp.ClientResponseError, match="during GraphQL mutation"):
+        await coord.async_graphql_mutation("m", {})
+
+
+@pytest.mark.parametrize(
+    "prefs, expected_weekend",
+    [
+        ({"weekendTargetTime": "08:45:00", "weekendTargetSoc": 60}, ("08:45", 60)),
+        ({"weekendTargetTime": None, "weekendTargetSoc": None}, ("06:15", 80)),
+        (None, ("06:15", 80)),
+    ],
+)
+async def test_set_preferences_keeps_weekend_values(make_coord, prefs, expected_weekend) -> None:
+    coord = make_coord()
+    coord.data = {"vehicleChargingPreferences": prefs}
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
+        await coord.async_set_preferences("06:15:30", 80)
+    mutate.assert_awaited_once_with(
+        MUTATION_SET_VEHICLE_PREFS,
+        {
+            "input": {
+                "accountNumber": ACCOUNT,
+                "weekdayTargetTime": "06:15",
+                "weekdayTargetSoc": 80,
+                "weekendTargetTime": expected_weekend[0],
+                "weekendTargetSoc": expected_weekend[1],
+            }
+        },
+    )
+
+
+async def test_set_preferences_works_before_any_data_arrives(make_coord) -> None:
+    coord = make_coord()
+    coord.data = None
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
+        await coord.async_set_preferences("07:00", 90)
+    sent = mutate.await_args.args[1]["input"]
+    assert (sent["weekendTargetTime"], sent["weekendTargetSoc"]) == ("07:00", 90)
+
+
+async def test_update_fetches_the_snapshot(make_coord) -> None:
+    coord = make_coord()
+    snapshot = {"devices": []}
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)) as query:
+        assert await coord._async_update_data() is snapshot
+    query.assert_awaited_once_with(QUERY_ALL_DATA, {"accountNumber": ACCOUNT})
+
+
+async def test_update_remembers_the_device_id_on_first_sight(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data={**data, "token_expiry": 1})
+    snapshot = {"registeredKrakenflexDevice": {"krakenflexDeviceId": "KF-9"}}
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)):
+        await coord._async_update_data()
+    assert coord.device_id == "KF-9"
+    assert coord._entry.data[CONF_DEVICE_ID] == "KF-9"
+    assert coord._entry.data["api_key"] == "sk_live_test"
+
+
+@pytest.mark.parametrize(
+    "has_device_id, snapshot",
+    [
+        (True, {"registeredKrakenflexDevice": {"krakenflexDeviceId": "KF-9"}}),  # already known
+        (False, {"registeredKrakenflexDevice": None}),
+        (False, {}),
+    ],
+)
+async def test_update_leaves_the_entry_alone_otherwise(make_coord, has_device_id, snapshot) -> None:
+    data = dict(BASE_DATA) if has_device_id else {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    before = dict(coord._entry.data)
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)):
+        await coord._async_update_data()
+    assert dict(coord._entry.data) == before
+    assert coord.device_id == ("DEV1" if has_device_id else None)
+
+
+async def test_device_info_describes_the_vehicle(make_coord) -> None:
+    coord = make_coord()
+    coord.data = {
+        "registeredKrakenflexDevice": {"chargePointMake": "Zappi", "chargePointModel": "v2"},
+        "devices": [
+            {"deviceType": "HEAT_PUMP", "name": "Pump"},
+            {"deviceType": "ELECTRIC_VEHICLES", "name": "My EV", "id": "ev-1"},
+            {"deviceType": "ELECTRIC_VEHICLES", "name": "Second", "id": "ev-2"},
+        ],
+    }
+    info = coord.device_info
+    assert info["identifiers"] == {(DOMAIN, ACCOUNT)}
+    assert (info["name"], info["manufacturer"], info["model"]) == ("My EV", "Zappi", "v2")
+    assert info["configuration_url"] == "https://home.eonnext.com"
+    assert coord.ev_device_id == "ev-1"
+
+
+@pytest.mark.parametrize("data", [None, {}, {"devices": None, "registeredKrakenflexDevice": None}, {"devices": []}])
+async def test_device_info_falls_back_when_there_is_nothing_yet(make_coord, data) -> None:
+    coord = make_coord()
+    coord.data = data
+    info = coord.device_info
+    assert (info["name"], info["manufacturer"], info["model"]) == ("E.ON Next EV", "E.ON Next", None)
+    assert coord.ev_device_id is None
+
+
+# ── __init__: setup, unload and reload ─────────────────────────────────────────
+
+
+def _integration_entry(hass) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=ACCOUNT,
+        data={
+            "api_key": "sk_live_test",
+            "token": "t",
+            "token_expiry": int(time.time()) + 3600 * 24 * 365,
+            "account_number": ACCOUNT,
+        },
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _set_up(hass, entry, fake=None):
+    fake = fake or FakeKraken()
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        ok = await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    return ok
+
+
+@pytest.fixture
+def spied_sessions():
+    """Remember every session the coordinator creates."""
+    created = []
+
+    def spy():
+        session = auth.create_session()
+        created.append(session)
+        return session
+
+    with patch.object(coord_mod, "create_session", spy):
+        yield created
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_unloading_the_entry_closes_its_session(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry)
+    (session,) = spied_sessions
+    assert not session.closed
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert session.closed
+    assert entry.entry_id not in hass.data[DOMAIN]
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_stopping_home_assistant_closes_the_session(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry)
+    (session,) = spied_sessions
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+
+    assert session.closed
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_a_failed_first_refresh_still_closes_the_session(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    entry = _integration_entry(hass)
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=AsyncMock(side_effect=UpdateFailed("down")),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    (session,) = spied_sessions
+    assert session.closed
+    await hass.config_entries.async_unload(entry.entry_id)  # cancels the pending retry
+
+
+async def test_a_failed_platform_unload_keeps_the_entry_data(hass) -> None:
+    entry = _integration_entry(hass)
+    hass.data[DOMAIN] = {entry.entry_id: "data"}
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)) as unload:
+        assert await integration.async_unload_entry(hass, entry) is False
+    unload.assert_awaited_once_with(entry, integration.PLATFORMS)
+    assert hass.data[DOMAIN] == {entry.entry_id: "data"}
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_the_entry_reloads_only_when_its_options_change(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry)
+
+    with patch.object(hass.config_entries, "async_reload", AsyncMock()) as reload:
+        # A token refresh changes the data, which must not reload the entry
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "token": "new"})
+        await hass.async_block_till_done()
+        reload.assert_not_awaited()
+
+        hass.config_entries.async_update_entry(entry, options={CONF_SCAN_INTERVAL: 30})
+        await hass.async_block_till_done()
+        reload.assert_awaited_once_with(entry.entry_id)
+
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_setup_registers_the_coordinators_for_the_platforms(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    entry = _integration_entry(hass)
+    original = type(entry).async_create_background_task
+    with patch.object(
+        type(entry), "async_create_background_task", autospec=True, side_effect=original
+    ) as background:
+        assert await _set_up(hass, entry)
+
+    data = hass.data[DOMAIN][entry.entry_id]
+    assert isinstance(data.ev, coord_mod.EonNextEVCoordinator)
+    assert data.ev.hass is hass
+    assert data.tariffs.account_number == ACCOUNT
+    assert data.consumption.account_number == ACCOUNT
+    assert hass.states.get("sensor.e_on_next_energy_electricity_current_rate") is not None
+    # The statistics import is a named background task, and a do-nothing listener keeps
+    # its coordinator polling even when no entity listens
+    assert f"{DOMAIN}_consumption_import" in [c.args[3] for c in background.call_args_list if len(c.args) > 3]
+    assert integration._noop in [cb for cb, _ in data.consumption._listeners.values()]
+    await hass.config_entries.async_unload(entry.entry_id)
