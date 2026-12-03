@@ -11,6 +11,7 @@ from homeassistant.helpers import issue_registry as ir
 from .const import DOMAIN
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
+from .history import EonNextChargingHistoryCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,8 +53,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, consumption.async_refresh(), f"{DOMAIN}_consumption_import"
     )
 
+    # History is extra information, so don't hold up setup for it: its sensors
+    # show unknown until the first answer, and a failure just retries on schedule
+    history = EonNextChargingHistoryCoordinator(hass, coordinator)
+    entry.async_create_background_task(
+        hass, history.async_refresh(), f"{DOMAIN}_charging_history"
+    )
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
-        ev=coordinator, tariffs=tariffs, consumption=consumption
+        ev=coordinator, tariffs=tariffs, consumption=consumption, history=history
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
