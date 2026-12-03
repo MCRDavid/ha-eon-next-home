@@ -1,0 +1,6 @@
+[tool.mutmut]
+# Mutation testing: see scripts/mutate.sh. Start with the pure-logic module;
+# widen source_paths once the survivors there are dealt with.
+source_paths = ["custom_components/eon_next_home/energy.py"]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["pytest.ini", "custom_components/", "tests/"]
