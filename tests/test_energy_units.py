@@ -116,6 +116,11 @@ def _consumption(
     return EonNextConsumptionCoordinator(hass, entry or _entry(hass), ev or _ev(), tariffs)
 
 
+def _guard(calls: list, limit: int = 100) -> None:
+    """Fail fast if a loop under test runs away (a mutant can make one infinite)."""
+    assert len(calls) < limit, "runaway loop"
+
+
 @pytest.fixture
 def sleeps(hass: HomeAssistant):
     """Replace asyncio.sleep inside energy.py with a recorder of requested pauses."""
@@ -123,6 +128,7 @@ def sleeps(hass: HomeAssistant):
 
     async def fake_sleep(seconds: float) -> None:
         recorded.append(seconds)
+        _guard(recorded, 1000)
 
     with patch("custom_components.eon_next_home.energy.asyncio.sleep", fake_sleep):
         yield recorded
@@ -595,6 +601,7 @@ async def test_first_reading_search_walks_windows_oldest_first(hass: HomeAssista
 
     async def fake_query(property_id, fuel, start, window_end, limit):
         calls.append((property_id, fuel, start, window_end, limit))
+        _guard(calls)
         return [_reading(found)] if start >= T0 + timedelta(days=60) else []
 
     coord._async_query_measurements = fake_query
@@ -610,11 +617,18 @@ async def test_first_reading_search_walks_windows_oldest_first(hass: HomeAssista
 
 async def test_first_reading_search_returns_none_when_nothing_is_there(hass: HomeAssistant, sleeps) -> None:
     coord = _consumption(hass)
-    coord._async_query_measurements = AsyncMock(return_value=[])
+    calls = []
+
+    async def empty(*args):
+        calls.append(args)
+        _guard(calls)
+        return []
+
+    coord._async_query_measurements = empty
     end = T0 + timedelta(days=75)
 
     assert await coord._async_find_first_reading("42", "gas", T0, end) is None
-    assert coord._async_query_measurements.await_count == 3  # and it stops at `end`
+    assert len(calls) == 3  # and it stops at `end`
     assert sleeps == [1, 1]  # no pause after the last window
 
 
@@ -626,6 +640,7 @@ async def test_first_reading_search_shrinks_its_window_after_a_timeout(
 
     async def fake_query(property_id, fuel, start, window_end, limit):
         calls.append((start, window_end))
+        _guard(calls)
         if window_end - start > _hours(100):
             raise _timeout()
         return []
@@ -652,6 +667,7 @@ async def test_first_reading_search_gives_up_below_the_minimum_window(hass: Home
 
     async def fake_query(property_id, fuel, start, window_end, limit):
         sizes.append(window_end - start)
+        _guard(sizes)
         raise _timeout()
 
     coord._async_query_measurements = fake_query
@@ -681,6 +697,7 @@ async def test_refetch_by_day_queries_one_day_at_a_time(hass: HomeAssistant, sle
 
     async def fake_split(property_id, fuel, start, end, limit):
         calls.append((property_id, fuel, start, end, limit))
+        _guard(calls)
         return [_reading(start)]
 
     coord._async_query_split_on_timeout = fake_split
@@ -715,6 +732,7 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
 
     async def fake_split(property_id, fuel, start, window_end, limit):
         seen.append(("split", property_id, fuel, start, window_end, limit))
+        _guard(seen)
         kwh = {"A": 10.0, "B": 1.0}[property_id]
         # B has no costs in the last chunk, so that chunk is fetched again by day
         cost = None if (property_id == "B" and start >= T0 + timedelta(days=14)) else 0.1
@@ -752,7 +770,14 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
 async def test_iter_readings_starts_at_the_first_reading_on_a_whole_hour(hass: HomeAssistant, sleeps) -> None:
     coord = _consumption(hass)
     coord._async_find_first_reading = AsyncMock(return_value=T0 + timedelta(days=100, hours=5, minutes=30))
-    coord._async_query_split_on_timeout = AsyncMock(return_value=[])
+    split_calls = []
+
+    async def split(*args):
+        split_calls.append(args)
+        _guard(split_calls)
+        return []
+
+    coord._async_query_split_on_timeout = AsyncMock(side_effect=split)
     end = T0 + timedelta(days=101)
 
     chunks = [item async for item in coord._async_iter_readings("gas", T0, end)]

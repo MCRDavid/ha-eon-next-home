@@ -72,17 +72,20 @@ async def test_polling_pauses_after_block_and_resumes(hass, aiohttp_server):
     )
     entry.add_to_hass(hass)
     coord = coord_mod.EonNextEVCoordinator(hass, entry)
-    url = str(server.make_url("/v1/graphql/"))
-    with patch.object(auth, "GRAPHQL_URL", url):
-        with pytest.raises(UpdateFailed, match="403"):
-            await coord.async_graphql_query("query { x }")
-        assert hits["n"] == 3
-        # Paused: no further requests are sent
-        with pytest.raises(UpdateFailed, match="blocking requests"):
-            await coord.async_graphql_query("query { x }")
-        assert hits["n"] == 3
-        # Once the pause ends the next poll goes through
-        coord._blocked_until = time.monotonic() - 1
-        with patch.object(coord, "_graphql_query", return_value={"ok": 1}):
-            assert await coord.async_graphql_query("query { x }") == {"ok": 1}
-    assert coord._blocked_until == 0.0
+    try:
+        url = str(server.make_url("/v1/graphql/"))
+        with patch.object(auth, "GRAPHQL_URL", url):
+            with pytest.raises(UpdateFailed, match="403"):
+                await coord.async_graphql_query("query { x }")
+            assert hits["n"] == 3
+            # Paused: no further requests are sent
+            with pytest.raises(UpdateFailed, match="blocking requests"):
+                await coord.async_graphql_query("query { x }")
+            assert hits["n"] == 3
+            # Once the pause ends the next poll goes through
+            coord._blocked_until = time.monotonic() - 1
+            with patch.object(coord, "_graphql_query", return_value={"ok": 1}):
+                assert await coord.async_graphql_query("query { x }") == {"ok": 1}
+        assert coord._blocked_until == 0.0
+    finally:
+        await coord.async_close_session()

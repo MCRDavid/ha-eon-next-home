@@ -23,18 +23,23 @@ changes the code one small way at a time (`>` to `>=`, `+` to `-`, a guard remov
 reruns the tests. A **surviving** mutant is a change no test caught.
 
 ```powershell
-wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh run      # ~10 minutes for energy.py
+wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh run      # ~10 minutes
 wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh results  # list survivors
 wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh show <mutant name>
 ```
 
-Last full run on `energy.py`: 930 mutants, 922 killed, 8 survived. All 8 are equivalent
-(`parse_datetime("XXXX")` is `None` like `""`; `resume_from = ""` is falsy like `None`; `/ 3600`
-vs `// 3600` on whole hours), so any other survivor is a real gap.
+Last full run (`__init__.py`, `auth.py`, `coordinator.py`, `energy.py`): 1,502 mutants, 1,484
+killed, 18 survived. All 18 are equivalent, so any other survivor is a real gap:
+header lookups are case-insensitive, `.split("=", 2)[0]` equals `.split("=", 1)[0]`,
+`parse_datetime("XXXX")` is `None` like `""`, `retried=None` is falsy like `False`,
+`int(x / 60)` equals `int(x // 60)` for positive numbers, and similar.
 
-WSL shuts itself down when no `wsl` session is attached, which kills a detached run. Run
-mutmut in the foreground of a `wsl` command and keep it open.
+Tests that fake an API call in a loop use `_guard` so a mutant that makes the loop infinite
+fails fast. Without it the test fake piles up memory until the machine runs out.
 
-Config is in `pyproject.toml`; only `energy.py` is mutated for now. Some survivors are
-equivalent mutants (changing a log message or a sleep length changes no behaviour):
-ignore those rather than writing brittle tests.
+WSL shuts down when no `wsl` session is attached, which kills a detached run: keep the `wsl`
+command open. If a run is cut short, `mutmut run` resumes where it stopped.
+
+Config is in `pyproject.toml`. The platform files (`sensor.py` and similar) are not mutated. Log
+wording and sleep lengths are mostly pinned too, but don't write brittle tests for any new
+equivalent mutant: ignore it.
