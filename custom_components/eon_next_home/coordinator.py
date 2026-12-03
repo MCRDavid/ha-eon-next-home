@@ -13,7 +13,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -22,6 +21,7 @@ from .auth import (
     async_check_response,
     async_obtain_token,
     async_post,
+    create_session,
     is_edge_block,
 )
 from .const import (
@@ -42,6 +42,11 @@ _LOGGER = logging.getLogger(__name__)
 # can lapse instead of being fed
 EDGE_BLOCK_BACKOFF = 3600  # seconds
 
+# hass.data key holding {entry_id: time.monotonic() deadline}. The pause lives
+# here, not on the coordinator, because a failed setup is retried with a new
+# coordinator and would otherwise forget it and hit the CDN again at once.
+_EDGE_BLOCK_KEY = f"{DOMAIN}_edge_block_until"
+
 
 class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator that owns the API session and keeps tokens fresh."""
@@ -56,7 +61,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(minutes=scan_minutes),
         )
         self._entry = entry
-        self._session = async_get_clientsession(hass)
+        self._session = create_session()
 
         self.account_number: str = entry.data[CONF_ACCOUNT_NUMBER]
         self.device_id: str | None = entry.data.get(CONF_DEVICE_ID)
@@ -68,8 +73,30 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._token_expiry: int = entry.data.get(CONF_TOKEN_EXPIRY, 0)  # Unix timestamp
         # The energy coordinators share this token, so refreshes must not race
         self._token_lock = asyncio.Lock()
-        # time.monotonic() before which polling is paused after a CDN block
-        self._blocked_until: float = 0.0
+
+    # ── Session and CDN-block pause ────────────────────────────────────────────
+
+    @property
+    def _blocked_until(self) -> float:
+        """time.monotonic() before which polling is paused after a CDN block."""
+        return self.hass.data.get(_EDGE_BLOCK_KEY, {}).get(self._entry.entry_id, 0.0)
+
+    @_blocked_until.setter
+    def _blocked_until(self, deadline: float) -> None:
+        blocks = self.hass.data.setdefault(_EDGE_BLOCK_KEY, {})
+        if deadline:
+            blocks[self._entry.entry_id] = deadline
+        else:
+            blocks.pop(self._entry.entry_id, None)
+
+    async def async_close_session(self, *_: Any) -> None:
+        """Close the HTTP session; called when the entry unloads or HA stops."""
+        await self._session.close()
+
+    async def _async_reset_session(self) -> None:
+        """Swap in a fresh session (new connections, no cookies) after a CDN block."""
+        old, self._session = self._session, create_session()
+        await old.close()
 
     # ── Public helpers ─────────────────────────────────────────────────────────
 
@@ -247,6 +274,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if is_edge_block(err.status, err.headers or {}):
                 # Retries on fresh connections already failed in async_post
                 self._blocked_until = time.monotonic() + EDGE_BLOCK_BACKOFF
+                # Whatever the CDN has against this session, the next attempt
+                # (after the pause) must not inherit it
+                await self._async_reset_session()
                 _LOGGER.warning(
                     "E.ON Next's CDN is still blocking requests after retrying; "
                     "pausing for %s min",

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN
@@ -25,6 +25,14 @@ PLATFORMS: list[Platform] = [
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up E.ON Next Home from a config entry."""
     coordinator = EonNextEVCoordinator(hass, entry)
+    # The coordinator owns its HTTP session. Registered before the first
+    # refresh because HA also runs unload callbacks when setup is retried.
+    entry.async_on_unload(coordinator.async_close_session)
+    entry.async_on_unload(
+        hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, coordinator.async_close_session
+        )
+    )
 
     # Perform the first refresh. If this fails it raises and the entry is retried
     # later rather than silently adding entities with no data.
