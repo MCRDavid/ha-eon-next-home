@@ -73,6 +73,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Entity | Description |
 |--------|-------------|
 | Boost Charge | Start or cancel an immediate full-rate charge |
+| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume |
 
 ### 🔢 Numbers
 
