@@ -18,7 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
-from .coordinator import EonNextEVCoordinator
+from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextTariffEntity
 
@@ -29,10 +29,7 @@ def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     None (unknown) when E.ON doesn't report a state, so automations can tell
     "not ready" apart from "no information".
     """
-    device = next(
-        (d for d in (data.get("devices") or []) if d.get("deviceType") == "ELECTRIC_VEHICLES"),
-        {},
-    )
+    device = _ev_device(data)
     state = (device.get("status") or {}).get("currentState")
     if not isinstance(state, str) or not state:
         return None

@@ -21,7 +21,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, DOMAIN
-from .coordinator import EonNextEVCoordinator
+from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import (
     CURRENCY,
     EonNextConsumptionCoordinator,
@@ -37,13 +37,6 @@ class EonNextEVSensorDescription(SensorEntityDescription):
 
     value_fn: Callable[[dict[str, Any]], Any] = lambda _: None
     attrs_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
-
-
-def _first_ev_device(data: dict) -> dict:
-    return next(
-        (d for d in (data.get("devices") or []) if d.get("deviceType") == "ELECTRIC_VEHICLES"),
-        {},
-    )
 
 
 def _dispatches(data: dict) -> list[dict]:
@@ -78,12 +71,12 @@ def _flex(data: dict) -> dict:
 
 def _device_state(data: dict) -> str | None:
     """Kraken's SmartFlexDeviceState for the EV, lower-cased (e.g. smart_control_capable)."""
-    state = (_first_ev_device(data).get("status") or {}).get("currentState")
+    state = (_ev_device(data).get("status") or {}).get("currentState")
     return state.lower() if isinstance(state, str) and state else None
 
 
 def _device_state_attrs(data: dict) -> dict[str, Any]:
-    return {"suspended": (_first_ev_device(data).get("status") or {}).get("isSuspended")}
+    return {"suspended": (_ev_device(data).get("status") or {}).get("isSuspended")}
 
 
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
@@ -109,7 +102,7 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         name="Vehicle",
         icon="mdi:car-electric",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: _first_ev_device(d).get("name"),
+        value_fn=lambda d: _ev_device(d).get("name"),
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(

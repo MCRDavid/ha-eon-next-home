@@ -1,14 +1,15 @@
 """Tests for the EV's Kraken device state (status.currentState / isSuspended).
 
 E.ON's app shows a car as "unplugged" when Kraken's SmartFlexDeviceState says it
-can't smart-charge it. These pin down the two entities built from that state.
+can't smart-charge it. These pin down the two entities built from that state and the
+fallback that keeps the integration working if E.ON's schema lacks the fields.
 """
 from __future__ import annotations
 
 import pytest
 
 from custom_components.eon_next_home.binary_sensor import _smart_control_ready
-from custom_components.eon_next_home.const import QUERY_ALL_DATA, SMART_CONTROL_READY_STATES
+from custom_components.eon_next_home.const import QUERY_EV_DATA, SMART_CONTROL_READY_STATES
 from custom_components.eon_next_home.sensor import _device_state, _device_state_attrs
 
 
@@ -85,5 +86,5 @@ def test_state_sensor_reports_suspension() -> None:
     assert _device_state_attrs(_data("SMART_CONTROL_CAPABLE")) == {"suspended": None}
 
 
-def test_main_query_asks_for_the_state() -> None:
-    assert "status { current currentState isSuspended }" in QUERY_ALL_DATA
+def test_the_devices_query_asks_for_the_state() -> None:
+    assert "status { current currentState isSuspended }" in QUERY_EV_DATA

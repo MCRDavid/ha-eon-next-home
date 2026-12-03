@@ -17,7 +17,7 @@ import aiohttp
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import SERVER_SOFTWARE
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from multidict import CIMultiDict
@@ -33,9 +33,13 @@ from custom_components.eon_next_home.const import (
     DOMAIN,
     GRAPHQL_URL,
     MUTATION_OBTAIN_TOKEN,
-    MUTATION_SET_VEHICLE_PREFS,
+    MUTATION_SET_DEVICE_PREFS,
     QUERY_ACCOUNTS,
-    QUERY_ALL_DATA,
+    QUERY_DISPATCHES,
+    QUERY_EV_DATA,
+    QUERY_EV_DATA_NO_OCPP,
+    QUERY_EV_DATA_WITH_DISPATCHES,
+    QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
 )
 
 from test_energy import FakeKraken, _no_sleep
@@ -825,97 +829,339 @@ async def test_a_failed_mutation_response_is_reported_as_a_graphql_mutation(make
         await coord.async_graphql_mutation("m", {})
 
 
-@pytest.mark.parametrize(
-    "prefs, expected_weekend",
-    [
-        ({"weekendTargetTime": "08:45:00", "weekendTargetSoc": 60}, ("08:45", 60)),
-        ({"weekendTargetTime": None, "weekendTargetSoc": None}, ("06:15", 80)),
-        (None, ("06:15", 80)),
-    ],
-)
-async def test_set_preferences_keeps_weekend_values(make_coord, prefs, expected_weekend) -> None:
+def _ev(dev_id="DEV1", schedules=None, **extra):
+    return {
+        "id": dev_id,
+        "name": "My EV",
+        "deviceType": "ELECTRIC_VEHICLES",
+        "status": {"current": "LIVE", "currentState": "SMART_CONTROL_CAPABLE", "isSuspended": False},
+        "preferences": {"schedules": schedules} if schedules is not None else None,
+        **extra,
+    }
+
+
+def _days(weekday=("04:00:00", "100.0"), weekend=("08:45:00", "60.0")):
+    out = []
+    for day in ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"):
+        out.append({"dayOfWeek": day, "time": weekday[0], "max": weekday[1]})
+    for day in ("SATURDAY", "SUNDAY"):
+        out.append({"dayOfWeek": day, "time": weekend[0], "max": weekend[1]})
+    return out
+
+
+async def test_set_preferences_sets_weekdays_and_keeps_the_weekend(make_coord) -> None:
     coord = make_coord()
-    coord.data = {"vehicleChargingPreferences": prefs}
+    coord.data = {"devices": [_ev(schedules=_days())]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
         await coord.async_set_preferences("06:15:30", 80)
-    mutate.assert_awaited_once_with(
-        MUTATION_SET_VEHICLE_PREFS,
-        {
-            "input": {
-                "accountNumber": ACCOUNT,
-                "weekdayTargetTime": "06:15",
-                "weekdayTargetSoc": 80,
-                "weekendTargetTime": expected_weekend[0],
-                "weekendTargetSoc": expected_weekend[1],
-            }
-        },
-    )
+    mutate.assert_awaited_once()
+    mutation, variables = mutate.await_args.args
+    assert mutation == MUTATION_SET_DEVICE_PREFS
+    sent = variables["input"]
+    assert (sent["deviceId"], sent["mode"], sent["unit"]) == ("DEV1", "CHARGE", "PERCENTAGE")
+    assert sent["schedules"] == [
+        {"dayOfWeek": "MONDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "TUESDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "WEDNESDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "THURSDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "FRIDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "SATURDAY", "time": "08:45", "max": 60},
+        {"dayOfWeek": "SUNDAY", "time": "08:45", "max": 60},
+    ]
 
 
-async def test_set_preferences_works_before_any_data_arrives(make_coord) -> None:
+@pytest.mark.parametrize(
+    "schedules",
+    [
+        None,
+        [],
+        [{"dayOfWeek": "SATURDAY", "time": None, "max": "60"}, {"dayOfWeek": "SUNDAY", "time": "08:00:00", "max": None}],
+    ],
+)
+async def test_set_preferences_weekend_falls_back_to_the_new_values(make_coord, schedules) -> None:
+    coord = make_coord()
+    coord.data = {"devices": [_ev(schedules=schedules)]}
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
+        await coord.async_set_preferences("07:00", 90)
+    sent = mutate.await_args.args[1]["input"]["schedules"]
+    assert {s["dayOfWeek"]: (s["time"], s["max"]) for s in sent}["SATURDAY"] == ("07:00", 90)
+    assert {s["dayOfWeek"]: (s["time"], s["max"]) for s in sent}["SUNDAY"] == ("07:00", 90)
+    assert len(sent) == 7
+
+
+async def test_set_preferences_uses_the_stored_id_before_any_data_arrives(make_coord) -> None:
     coord = make_coord()
     coord.data = None
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
         await coord.async_set_preferences("07:00", 90)
-    sent = mutate.await_args.args[1]["input"]
-    assert (sent["weekendTargetTime"], sent["weekendTargetSoc"]) == ("07:00", 90)
+    assert mutate.await_args.args[1]["input"]["deviceId"] == "DEV1"
 
 
-async def test_update_fetches_the_snapshot(make_coord) -> None:
+async def test_set_preferences_needs_a_device_id(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
+    coord.data = {"devices": []}
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
+        with pytest.raises(HomeAssistantError, match="device ID"):
+            await coord.async_set_preferences("07:00", 90)
+    mutate.assert_not_awaited()
+
+
+DISPATCHES = [
+    {"start": "2026-12-03T21:00:00+00:00", "end": "2026-12-04T04:00:00+00:00", "type": "SMART", "energyAddedKwh": "-51.8"},
+    {"start": "2026-12-04T05:00:00+00:00", "end": "2026-12-04T05:30:00+00:00", "type": "BOOST", "energyAddedKwh": None},
+    {"start": "2026-12-04T06:00:00+00:00", "end": "2026-12-04T06:30:00+00:00", "type": "OTHER", "energyAddedKwh": "1"},
+]
+
+
+async def test_update_fetches_devices_and_dispatches_in_one_request(make_coord) -> None:
     coord = make_coord()
-    snapshot = {"devices": []}
+    snapshot = {"devices": [_ev(schedules=_days())], "ocppConnection": {"isConnected": True}, "flexPlannedDispatches": DISPATCHES}
     with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)) as query:
-        assert await coord._async_update_data() is snapshot
-    query.assert_awaited_once_with(QUERY_ALL_DATA, {"accountNumber": ACCOUNT})
+        data = await coord._async_update_data()
+    query.assert_awaited_once_with(QUERY_EV_DATA_WITH_DISPATCHES, {"accountNumber": ACCOUNT, "deviceId": "DEV1"})
+    # The shapes the entities read are built from the new queries
+    assert data["plannedDispatches"] == [
+        {"start": DISPATCHES[0]["start"], "end": DISPATCHES[0]["end"], "delta": "-51.8", "meta": {"source": "smart-charge", "location": None}},
+        {"start": DISPATCHES[1]["start"], "end": DISPATCHES[1]["end"], "delta": None, "meta": {"source": "bump-charge", "location": None}},
+        {"start": DISPATCHES[2]["start"], "end": DISPATCHES[2]["end"], "delta": "1", "meta": {"source": "other", "location": None}},
+    ]
+    assert data["vehicleChargingPreferences"] == {
+        "weekdayTargetTime": "04:00",
+        "weekdayTargetSoc": 100,
+        "weekendTargetTime": "08:45",
+        "weekendTargetSoc": 60,
+    }
+    assert data["ocppConnection"] == {"isConnected": True}
+    assert data["devices"] == snapshot["devices"]
 
 
-async def test_update_remembers_the_device_id_on_first_sight(make_coord) -> None:
+async def test_legacy_device_shape(make_coord) -> None:
+    coord = make_coord()
+    ev = _ev(vehicleBatterySize="73.50", chargePointPowerOutput="7.400", make="Tesla", model="Model 3")
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})):
+        data = await coord._async_update_data()
+    assert data["registeredKrakenflexDevice"] == {
+        "krakenflexDeviceId": "DEV1",
+        "vehicleBatterySizeInKwh": "73.50",
+        "chargePointPowerInKw": "7.400",
+        "status": "Live",
+    }
+    assert data["vehicleChargingPreferences"] is None
+    assert data["plannedDispatches"] == []
+
+
+async def test_legacy_preferences_survive_a_missing_time(make_coord) -> None:
+    coord = make_coord()
+    sched = _days()
+    sched[0]["time"] = None  # Monday
+    ev = _ev(schedules=sched)
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})):
+        data = await coord._async_update_data()
+    assert data["vehicleChargingPreferences"]["weekdayTargetTime"] is None
+
+
+async def test_update_without_a_stored_id_fetches_devices_then_dispatches(make_coord) -> None:
     data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data={**data, "token_expiry": 1})
-    snapshot = {"registeredKrakenflexDevice": {"krakenflexDeviceId": "KF-9"}}
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)):
-        await coord._async_update_data()
+    q = AsyncMock(side_effect=[{"devices": [_ev("KF-9")]}, {"flexPlannedDispatches": DISPATCHES[:1]}])
+    with patch.object(coord, "async_graphql_query", q):
+        out = await coord._async_update_data()
+    assert [c.args for c in q.await_args_list] == [
+        (QUERY_EV_DATA, {"accountNumber": ACCOUNT}),
+        (QUERY_DISPATCHES, {"deviceId": "KF-9"}),
+    ]
     assert coord.device_id == "KF-9"
     assert coord._entry.data[CONF_DEVICE_ID] == "KF-9"
     assert coord._entry.data["api_key"] == "sk_live_test"
+    assert len(out["plannedDispatches"]) == 1
 
 
-@pytest.mark.parametrize(
-    "has_device_id, snapshot",
-    [
-        (True, {"registeredKrakenflexDevice": {"krakenflexDeviceId": "KF-9"}}),  # already known
-        (False, {"registeredKrakenflexDevice": None}),
-        (False, {}),
-    ],
-)
-async def test_update_leaves_the_entry_alone_otherwise(make_coord, has_device_id, snapshot) -> None:
-    data = dict(BASE_DATA) if has_device_id else {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+async def test_update_follows_a_switch_to_another_car(make_coord) -> None:
+    coord = make_coord()
+    # The combined request still names the old car's ID; devices now shows the new one
+    q = AsyncMock(side_effect=[
+        {"devices": [_ev("NEW")], "flexPlannedDispatches": []},
+        {"flexPlannedDispatches": DISPATCHES[:1]},
+    ])
+    with patch.object(coord, "async_graphql_query", q):
+        out = await coord._async_update_data()
+    assert q.await_args_list[1].args == (QUERY_DISPATCHES, {"deviceId": "NEW"})
+    assert coord.device_id == "NEW"
+    assert coord._entry.data[CONF_DEVICE_ID] == "NEW"
+    assert out["plannedDispatches"][0]["start"] == DISPATCHES[0]["start"]
+
+
+async def test_update_recovers_when_the_stored_id_is_rejected(make_coord) -> None:
+    coord = make_coord()
+    q = AsyncMock(side_effect=[
+        UpdateFailed("GraphQL errors: Unable to find device for given account."),
+        {"devices": [_ev("NEW")]},
+        {"flexPlannedDispatches": []},
+    ])
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [QUERY_EV_DATA_WITH_DISPATCHES, QUERY_EV_DATA, QUERY_DISPATCHES]
+    assert coord.device_id == "NEW"
+
+
+async def test_update_does_not_retry_connection_errors(make_coord) -> None:
+    coord = make_coord()
+    q = AsyncMock(side_effect=UpdateFailed("Cannot connect to E.ON Next: boom"))
+    with patch.object(coord, "async_graphql_query", q):
+        with pytest.raises(UpdateFailed, match="Cannot connect"):
+            await coord._async_update_data()
+    q.assert_awaited_once()
+
+
+@pytest.mark.parametrize("snapshot", [{"devices": []}, {}, {"devices": None}])
+async def test_update_without_an_ev_has_no_dispatches(make_coord, snapshot) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data=data)
     before = dict(coord._entry.data)
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)):
-        await coord._async_update_data()
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)) as q:
+        out = await coord._async_update_data()
+    q.assert_awaited_once_with(QUERY_EV_DATA, {"accountNumber": ACCOUNT})
+    assert out["plannedDispatches"] == []
+    assert out["registeredKrakenflexDevice"] is None
     assert dict(coord._entry.data) == before
-    assert coord.device_id == ("DEV1" if has_device_id else None)
+    assert coord.device_id is None
+
+
+async def test_update_leaves_the_entry_alone_when_the_car_is_unchanged(make_coord) -> None:
+    coord = make_coord()
+    before = dict(coord._entry.data)
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [_ev("DEV1")], "flexPlannedDispatches": []})) as q:
+        await coord._async_update_data()
+    q.assert_awaited_once()
+    assert dict(coord._entry.data) == before
+
+
+async def test_set_preferences_ignores_an_unreadable_weekend_target(make_coord) -> None:
+    coord = make_coord()
+    sched = _days()
+    sched[5]["max"] = "not a number"
+    coord.data = {"devices": [_ev(schedules=sched)]}
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
+        await coord.async_set_preferences("07:00", 90)
+    sent = {s["dayOfWeek"]: (s["time"], s["max"]) for s in mutate.await_args.args[1]["input"]["schedules"]}
+    assert sent["SATURDAY"] == ("07:00", 90)  # never sends max: null
+    assert sent["SUNDAY"] == ("08:45", 60)
+
+
+async def test_drops_ocpp_connection_once_e_on_removes_it(make_coord, caplog) -> None:
+    coord = make_coord()
+    removed = UpdateFailed(
+        "E.ON Next API error 400: Bad Request during GraphQL query: "
+        "Cannot query field 'ocppConnection' on type 'Query'."
+    )
+    full = {"devices": [_ev("DEV1")], "flexPlannedDispatches": []}
+    q = AsyncMock(side_effect=[removed, full, full])
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+        await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [
+        QUERY_EV_DATA_WITH_DISPATCHES,
+        QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+        QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+    ]
+    assert "no longer answers ocppConnection" in caplog.text
+
+
+async def test_drops_ocpp_connection_on_the_devices_only_query_too(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
+    q = AsyncMock(side_effect=[
+        UpdateFailed("GraphQL errors: Cannot query field 'ocppConnection' on type 'Query'."),
+        {"devices": []},
+    ])
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [QUERY_EV_DATA, QUERY_EV_DATA_NO_OCPP]
+
+
+def test_no_ocpp_queries_differ_only_by_ocpp_connection() -> None:
+    assert "ocppConnection" in QUERY_EV_DATA and "ocppConnection" in QUERY_EV_DATA_WITH_DISPATCHES
+    assert "ocppConnection" not in QUERY_EV_DATA_NO_OCPP
+    assert "ocppConnection" not in QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP
+    assert "flexPlannedDispatches" in QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP
+
+
+async def test_still_fetches_dispatches_when_combined_query_fails_for_the_same_car(make_coord) -> None:
+    coord = make_coord()
+    assert coord.device_id == "DEV1"
+    disp = {"flexPlannedDispatches": [{"start": "2026-12-03T23:30:00+00:00", "end": "2026-12-04T04:00:00+00:00", "type": "SMART", "energyAddedKwh": 30}]}
+    q = AsyncMock(side_effect=[
+        UpdateFailed("GraphQL errors: transient upstream error"),
+        {"devices": [_ev("DEV1")]},
+        disp,
+    ])
+    with patch.object(coord, "async_graphql_query", q), patch.object(coord, "_remember_device_id") as remember:
+        data = await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [
+        QUERY_EV_DATA_WITH_DISPATCHES, QUERY_EV_DATA, QUERY_DISPATCHES,
+    ]
+    assert len(data["plannedDispatches"]) == 1
+    remember.assert_not_called()
+
+
+async def test_device_make_and_model_follow_a_car_switch(hass, make_coord) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    coord = make_coord()
+    registry = dr.async_get(hass)
+    device = registry.async_get_or_create(
+        config_entry_id=coord._entry.entry_id,
+        identifiers={(DOMAIN, ACCOUNT)},
+        name="Driveway",
+        manufacturer="Tesla",
+        model="Model 3",
+    )
+    skoda = {**_ev("DEV1"), "make": "Skoda", "model": "Enyaq"}
+    q = AsyncMock(return_value={"devices": [skoda], "flexPlannedDispatches": []})
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    device = registry.async_get(device.id)
+    assert (device.name, device.manufacturer, device.model) == ("Driveway", "Skoda", "Enyaq")
+
+    with patch.object(registry, "async_update_device") as update, patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    update.assert_not_called()  # nothing written when it already matches
+
+
+async def test_device_sync_ignores_other_entries_devices(hass, make_coord) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    coord = make_coord()
+    other = MockConfigEntry(domain="other")
+    other.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    stranger = registry.async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("other", ACCOUNT)}, manufacturer="X", model="Y"
+    )
+    q = AsyncMock(return_value={"devices": [{**_ev("DEV1"), "make": "Skoda"}], "flexPlannedDispatches": []})
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()  # no device of ours yet: nothing to update
+    assert (registry.async_get(stranger.id).manufacturer, registry.async_get(stranger.id).model) == ("X", "Y")
 
 
 async def test_device_info_describes_the_vehicle(make_coord) -> None:
     coord = make_coord()
     coord.data = {
-        "registeredKrakenflexDevice": {"chargePointMake": "Zappi", "chargePointModel": "v2"},
         "devices": [
             {"deviceType": "HEAT_PUMP", "name": "Pump"},
-            {"deviceType": "ELECTRIC_VEHICLES", "name": "My EV", "id": "ev-1"},
+            {"deviceType": "ELECTRIC_VEHICLES", "name": "My EV", "id": "ev-1", "make": "Tesla", "model": "Model 3"},
             {"deviceType": "ELECTRIC_VEHICLES", "name": "Second", "id": "ev-2"},
         ],
     }
     info = coord.device_info
     assert info["identifiers"] == {(DOMAIN, ACCOUNT)}
-    assert (info["name"], info["manufacturer"], info["model"]) == ("My EV", "Zappi", "v2")
+    assert (info["name"], info["manufacturer"], info["model"]) == ("My EV", "Tesla", "Model 3")
     assert info["configuration_url"] == "https://home.eonnext.com"
     assert coord.ev_device_id == "ev-1"
 
 
-@pytest.mark.parametrize("data", [None, {}, {"devices": None, "registeredKrakenflexDevice": None}, {"devices": []}])
+@pytest.mark.parametrize("data", [None, {}, {"devices": None}, {"devices": []}])
 async def test_device_info_falls_back_when_there_is_nothing_yet(make_coord, data) -> None:
     coord = make_coord()
     coord.data = data
