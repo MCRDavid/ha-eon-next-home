@@ -63,7 +63,7 @@ query GetEVData($accountNumber: String!) {
   }
   devices(accountNumber: $accountNumber) {
     id
-    status { current }
+    status { current currentState isSuspended }
     name
     deviceType
   }
@@ -206,3 +206,10 @@ mutation SetVehicleChargingPreferences($input: VehicleChargingPreferencesInput!)
   }
 }
 """
+
+# SmartFlexDeviceState values in which Kraken can smart-charge the car right now
+# (at home, plugged in and controllable). Any other state means E.ON can't plan:
+# e.g. SMART_CONTROL_NOT_AVAILABLE (away or unplugged), LOST_CONNECTION, SMART_CONTROL_OFF.
+SMART_CONTROL_READY_STATES = frozenset(
+    {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
+)

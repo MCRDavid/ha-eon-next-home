@@ -17,10 +17,26 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator
 from .energy import EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextTariffEntity
+
+
+def _smart_control_ready(data: dict[str, Any]) -> bool | None:
+    """True when Kraken can smart-charge the EV now (at home, plugged in, controllable).
+
+    None (unknown) when E.ON doesn't report a state, so automations can tell
+    "not ready" apart from "no information".
+    """
+    device = next(
+        (d for d in (data.get("devices") or []) if d.get("deviceType") == "ELECTRIC_VEHICLES"),
+        {},
+    )
+    state = (device.get("status") or {}).get("currentState")
+    if not isinstance(state, str) or not state:
+        return None
+    return state.upper() in SMART_CONTROL_READY_STATES
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -44,6 +60,14 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[EonNextEVBinarySensorDescription, ...] = (
         icon="mdi:calendar-clock",
         # True when there are upcoming planned dispatch windows
         value_fn=lambda d: bool(d.get("plannedDispatches")),
+    ),
+    EonNextEVBinarySensorDescription(
+        key="smart_control_ready",
+        name="Ready For Smart Charging",
+        icon="mdi:ev-plug-type2",
+        # On when E.ON sees the car at home, plugged in and controllable - the
+        # opposite of the app's "unplugged" - whether or not a slot is planned yet
+        value_fn=_smart_control_ready,
     ),
     EonNextEVBinarySensorDescription(
         key="device_live",

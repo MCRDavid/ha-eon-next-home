@@ -76,6 +76,16 @@ def _flex(data: dict) -> dict:
     return data.get("registeredKrakenflexDevice") or {}
 
 
+def _device_state(data: dict) -> str | None:
+    """Kraken's SmartFlexDeviceState for the EV, lower-cased (e.g. smart_control_capable)."""
+    state = (_first_ev_device(data).get("status") or {}).get("currentState")
+    return state.lower() if isinstance(state, str) and state else None
+
+
+def _device_state_attrs(data: dict) -> dict[str, Any]:
+    return {"suspended": (_first_ev_device(data).get("status") or {}).get("isSuspended")}
+
+
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
     # ── Live status ──────────────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -83,6 +93,16 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         name="Smart Charge Status",
         icon="mdi:ev-station",
         value_fn=lambda d: _flex(d).get("status"),
+    ),
+    EonNextEVSensorDescription(
+        # What E.ON's app shows: e.g. smart_control_capable (plugged in, nothing
+        # scheduled), smart_control_in_progress, smart_control_not_available
+        # (away or unplugged), lost_connection. Unknown if E.ON doesn't report it.
+        key="smart_charge_state",
+        name="Smart Charge State",
+        icon="mdi:ev-plug-type2",
+        value_fn=_device_state,
+        attrs_fn=_device_state_attrs,
     ),
     EonNextEVSensorDescription(
         key="vehicle_name",
