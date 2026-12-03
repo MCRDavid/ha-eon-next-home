@@ -810,6 +810,92 @@ async def test_mutations_refresh_an_expiring_token_first(make_coord) -> None:
     assert refresh.await_count == 1
 
 
+async def test_a_mutation_on_a_rejected_token_refreshes_and_is_sent_again(make_coord) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(FakeResponse(401), _ok({"done": True}))
+
+    async def refresh() -> None:
+        coord._token = "fresh"
+
+    with patch.object(coord, "_do_token_refresh", AsyncMock(side_effect=refresh)) as refreshed:
+        assert await coord.async_graphql_mutation("mutation M", {"v": 1}) == {"done": True}
+    assert refreshed.await_count == 1
+    assert [c[2]["Authorization"] for c in session.calls] == ["Bearer tok", "Bearer fresh"]
+    assert session.calls[0][1] == session.calls[1][1] == {"query": "mutation M", "variables": {"v": 1}}
+
+
+async def test_a_mutation_is_sent_again_after_a_jwt_expiry_error(make_coord) -> None:
+    coord = make_coord()
+    expired = FakeResponse(200, json_data={"errors": [
+        {"message": "Signature of the JWT has expired.", "extensions": {"errorCode": "KT-CT-1124"}},
+    ]})
+    session = coord._session = FakeSession(expired, _ok({"done": True}))
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        assert await coord.async_graphql_mutation("m", {}) == {"done": True}
+    assert refreshed.await_count == 1
+    assert len(session.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"message": "The boost window has expired."},
+        {"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}},
+    ],
+)
+async def test_a_mutation_is_not_sent_again_for_other_expired_errors(make_coord, error) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(FakeResponse(200, json_data={"errors": [error]}), _ok())
+    with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
+        with pytest.raises(UpdateFailed, match="^GraphQL mutation failed: "):
+            await coord.async_graphql_mutation("m", {})
+    refreshed.assert_not_awaited()
+    assert len(session.calls) == 1
+
+
+async def test_a_query_still_retries_on_any_expired_error(make_coord) -> None:
+    coord = make_coord()
+    session = coord._session = FakeSession(
+        FakeResponse(200, json_data={"errors": [{"message": "Token expired"}]}), _ok({"a": 1})
+    )
+    with patch.object(coord, "_do_token_refresh", AsyncMock()):
+        assert await coord.async_graphql_query("q") == {"a": 1}
+    assert len(session.calls) == 2
+
+
+async def test_a_mutation_connection_error_is_reported(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession()
+    coord._session.post = AsyncMock(side_effect=aiohttp.ClientConnectionError("reset"))
+    with pytest.raises(UpdateFailed, match="^Cannot connect to E.ON Next: reset$"):
+        await coord.async_graphql_mutation("m", {})
+
+
+async def test_a_mutation_timeout_is_reported(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession()
+    coord._session.post = AsyncMock(side_effect=TimeoutError())
+    with pytest.raises(UpdateFailed, match="^Timed out waiting for E.ON Next$"):
+        await coord.async_graphql_mutation("m", {})
+
+
+async def test_a_mutation_respects_the_cdn_pause(make_coord) -> None:
+    coord = make_coord()
+    coord._blocked_until = time.monotonic() + 600
+    session = coord._session = FakeSession(_ok())
+    with pytest.raises(UpdateFailed, match="blocking requests"):
+        await coord.async_graphql_mutation("m", {})
+    assert session.calls == []
+
+
+async def test_a_blocked_mutation_starts_the_cdn_pause(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(_blocked(), _blocked(), _blocked(), connector=MagicMock())
+    with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: Forbidden during GraphQL mutation"):
+        await coord.async_graphql_mutation("m", {})
+    assert coord._blocked_until > time.monotonic() + 3500
+
+
 async def test_mutation_errors_are_reported(make_coord) -> None:
     coord = make_coord()
     errors = {"errors": [{"message": "nope"}, {}]}
@@ -821,7 +907,8 @@ async def test_mutation_errors_are_reported(make_coord) -> None:
 async def test_a_failed_mutation_response_is_reported_as_a_graphql_mutation(make_coord) -> None:
     coord = make_coord()
     coord._session = FakeSession(FakeResponse(500))
-    with pytest.raises(aiohttp.ClientResponseError, match="during GraphQL mutation"):
+    # UpdateFailed is a HomeAssistantError, so the UI shows the message
+    with pytest.raises(UpdateFailed, match="^E.ON Next API error 500: Server Error during GraphQL mutation"):
         await coord.async_graphql_mutation("m", {})
 
 

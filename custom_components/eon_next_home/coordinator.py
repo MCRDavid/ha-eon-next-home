@@ -48,6 +48,26 @@ EDGE_BLOCK_BACKOFF = 3600  # seconds
 _EDGE_BLOCK_KEY = f"{DOMAIN}_edge_block_until"
 
 
+# Kraken's error code for an expired token
+_TOKEN_EXPIRED_CODE = "KT-CT-1124"
+
+
+def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
+    """Whether a GraphQL error says the token has expired.
+
+    Queries retry on any "expired" message, as before: a needless retry costs
+    one request. A mutation is only sent again when the error is clearly about
+    the token, so an unrelated "...expired" error can't apply a change twice.
+    """
+    message = (error.get("message") or "").lower()
+    if "expired" not in message:
+        return False
+    if not strict:
+        return True
+    code = (error.get("extensions") or {}).get("errorCode")
+    return code == _TOKEN_EXPIRED_CODE or "jwt" in message or "token" in message
+
+
 class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator that owns the API session and keeps tokens fresh."""
 
@@ -168,25 +188,16 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_graphql_mutation(
         self, mutation: str, variables: dict[str, Any]
     ) -> dict[str, Any]:
-        """Execute a GraphQL mutation and return the response data."""
-        await self._ensure_valid_token()
+        """Execute a GraphQL mutation and return the response data.
 
-        async with async_post(
-            self._session,
-            json={"query": mutation, "variables": variables},
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Content-Type": "application/json",
-            },
-        ) as response:
-            await async_check_response(response, "GraphQL mutation")
-            result = await response.json()
-
-        if "errors" in result:
-            msgs = [e.get("message", "unknown") for e in result["errors"]]
-            raise UpdateFailed(f"GraphQL mutation failed: {'; '.join(msgs)}")
-
-        return result.get("data", {})
+        Takes the same path as queries, so a change made from Home Assistant
+        gets the same handling as a poll: the token is refreshed and the request
+        sent again once if Kraken rejects it (a rejected token means nothing
+        ran, so the change can't be applied twice), the CDN-block pause is
+        respected, and connection and HTTP failures are raised as UpdateFailed,
+        a HomeAssistantError, so the UI shows what went wrong.
+        """
+        return await self._async_graphql(mutation, variables, mutation=True)
 
     # ── DataUpdateCoordinator hook ─────────────────────────────────────────────
 
@@ -256,6 +267,12 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Shared by the EV and energy coordinators. Raises UpdateFailed on API or
         connection errors and ConfigEntryAuthFailed if the API key is rejected.
         """
+        return await self._async_graphql(query, variables or {}, mutation=False)
+
+    async def _async_graphql(
+        self, query: str, variables: dict[str, Any], *, mutation: bool
+    ) -> dict[str, Any]:
+        """Send a query or mutation, handling tokens, CDN blocks and errors."""
         remaining = self._blocked_until - time.monotonic()
         if remaining > 0:
             raise UpdateFailed(
@@ -265,11 +282,13 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             await self._ensure_valid_token()
-            data = await self._graphql_query(query, variables or {}, retried=False)
+            data = await self._graphql_query(query, variables, mutation, retried=False)
         except ConfigEntryAuthFailed:
             raise
         except aiohttp.ClientConnectionError as err:
             raise UpdateFailed(f"Cannot connect to E.ON Next: {err}") from err
+        except TimeoutError as err:
+            raise UpdateFailed("Timed out waiting for E.ON Next") from err
         except aiohttp.ClientResponseError as err:
             if is_edge_block(err.status, err.headers or {}):
                 # Retries on fresh connections already failed in async_post
@@ -288,9 +307,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return data
 
     async def _graphql_query(
-        self, query: str, variables: dict[str, Any], retried: bool
+        self, query: str, variables: dict[str, Any], mutation: bool, retried: bool
     ) -> dict[str, Any]:
-        """POST a query, refreshing the token once if Kraken rejects it."""
+        """POST a query or mutation, refreshing the token once if Kraken rejects it."""
         payload = {"query": query, "variables": variables}
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -305,20 +324,23 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Got 401 from GraphQL; refreshing token and retrying")
                 async with self._token_lock:
                     await self._do_token_refresh()
-                return await self._graphql_query(query, variables, retried=True)
-            await async_check_response(response, "GraphQL query")
+                return await self._graphql_query(query, variables, mutation, retried=True)
+            await async_check_response(
+                response, "GraphQL mutation" if mutation else "GraphQL query"
+            )
             result = await response.json()
 
         if "errors" in result:
             # Check specifically for JWT expiry errors and retry once
             if not retried and any(
-                "expired" in error.get("message", "").lower() for error in result["errors"]
+                _is_token_expiry(error, strict=mutation) for error in result["errors"]
             ):
                 _LOGGER.debug("JWT expired in GraphQL error; refreshing and retrying")
                 async with self._token_lock:
                     await self._do_token_refresh()
-                return await self._graphql_query(query, variables, retried=True)
+                return await self._graphql_query(query, variables, mutation, retried=True)
             msgs = [e.get("message", "unknown") for e in result["errors"]]
-            raise UpdateFailed(f"GraphQL errors: {'; '.join(msgs)}")
+            prefix = "GraphQL mutation failed" if mutation else "GraphQL errors"
+            raise UpdateFailed(f"{prefix}: {'; '.join(msgs)}")
 
         return result.get("data", {})
