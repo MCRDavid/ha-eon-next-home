@@ -1,0 +1,66 @@
+name: Mutation testing
+
+# mutmut changes the code one small way at a time and reruns the tests; a surviving
+# mutant is a change no test noticed. A full run takes ~15-20 minutes, so it runs
+# weekly rather than on every PR (and when this file changes, to check it still works).
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays, 03:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/mutation.yml
+
+permissions:
+  contents: read
+
+jobs:
+  mutmut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # Survivors that are equivalent mutants (the change can't alter behaviour), listed in
+      # tests/README.md. More than this means a new gap in the tests, or a new equivalent
+      # mutant: look at the results artifact, then add a test or raise this number.
+      MAX_SURVIVORS: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: pip install -r requirements_test.txt
+
+      - name: Run mutmut
+        run: |
+          # A mutant can make a loop run forever; cap each process's memory so it fails
+          # with MemoryError (a killed mutant) instead of exhausting the runner.
+          ulimit -v 3000000
+          python -m mutmut run --max-children 4
+
+      - name: Collect results
+        if: always()
+        run: python -m mutmut results --all true > mutmut-results.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutmut-results
+          path: mutmut-results.txt
+
+      - name: Check survivors
+        run: |
+          survived=$(grep -c ': survived' mutmut-results.txt || true)
+          unchecked=$(grep -c ': not checked' mutmut-results.txt || true)
+          killed=$(grep -c ': killed' mutmut-results.txt || true)
+          echo "killed=$killed survived=$survived (allowed $MAX_SURVIVORS) not-checked=$unchecked"
+          grep ': survived' mutmut-results.txt || true
+          if [ "$unchecked" -gt 0 ]; then
+            echo "::error::$unchecked mutants were never checked; the run was cut short"
+            exit 1
+          fi
+          if [ "$survived" -gt "$MAX_SURVIVORS" ]; then
+            echo "::error::$survived mutants survived, more than the $MAX_SURVIVORS known equivalent ones"
+            exit 1
+          fi

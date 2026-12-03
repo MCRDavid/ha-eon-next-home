@@ -40,6 +40,16 @@ fails fast. Without it the test fake piles up memory until the machine runs out.
 WSL shuts down when no `wsl` session is attached, which kills a detached run: keep the `wsl`
 command open. If a run is cut short, `mutmut run` resumes where it stopped.
 
+A weekly GitHub Actions job (`.github/workflows/mutation.yml`, Mondays 03:00 UTC, or run it by hand
+from the Actions tab) does the same run on Linux and fails if more than 18 mutants survive
+(`MAX_SURVIVORS`). The full list is attached to the run as the `mutmut-results` artifact. If it
+fails, look at the new survivors: add a test for a real gap, or raise `MAX_SURVIVORS` for a new
+equivalent mutant.
+
+Line coverage (`pytest --cov=custom_components.eon_next_home`): 87% overall. The four mutated modules,
+`const.py` and `energy_entity.py` are at 100%. Weakest: `config_flow.py` 33%, `switch.py` 65%,
+`time.py` 69%, `number.py` 77%, `binary_sensor.py` 85%, `sensor.py` 92%.
+
 Config is in `pyproject.toml`. The platform files (`sensor.py` and similar) are not mutated. Log
 wording and sleep lengths are mostly pinned too, but don't write brittle tests for any new
 equivalent mutant: ignore it.
