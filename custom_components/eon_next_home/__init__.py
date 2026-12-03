@@ -6,9 +6,10 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 
 from .const import DOMAIN
-from .coordinator import EonNextEVCoordinator
+from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,6 +78,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear this entry's repair issue when the integration is removed."""
+    ir.async_delete_issue(hass, DOMAIN, vehicle_link_issue_id(entry.entry_id))
 
 
 @callback

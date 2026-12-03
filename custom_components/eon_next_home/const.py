@@ -54,6 +54,8 @@ _EV_DEVICE_FIELDS = """
     deviceType
     status { current currentState isSuspended }
     preferences { schedules { dayOfWeek time max } }
+    alerts { message publishedAt }
+    reAuthenticationState { isEligible }
     ... on SmartFlexVehicle {
       make
       model
@@ -243,3 +245,9 @@ mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
 SMART_CONTROL_READY_STATES = frozenset(
     {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
 )
+
+# SmartFlexDeviceState values meaning E.ON can no longer control the vehicle until
+# the user reconnects it (re-authorises it with the car maker) in the E.ON Next app
+VEHICLE_LINK_BROKEN_STATES = frozenset({"AUTHENTICATION_FAILED", "LOST_CONNECTION"})
+
+ISSUE_VEHICLE_LINK = "vehicle_link_problem"

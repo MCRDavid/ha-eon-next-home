@@ -55,5 +55,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "vehicle_link_problem": {
+      "title": "E.ON Next can't smart-charge {vehicle}",
+      "description": "E.ON Next reports a problem with its link to {vehicle}: {details}.\n\nUntil it is fixed E.ON won't plan any smart charging. Open the E.ON Next Home app and reconnect the vehicle (you may need to sign in to the car maker's account again). This message clears by itself once E.ON reports the link is working."
+    }
   }
 }

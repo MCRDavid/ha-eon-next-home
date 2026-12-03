@@ -14,6 +14,7 @@ from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -34,12 +35,14 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DISPATCH_TYPE_SOURCES,
     DOMAIN,
+    ISSUE_VEHICLE_LINK,
     MUTATION_SET_DEVICE_PREFS,
     QUERY_DISPATCHES,
     QUERY_EV_DATA,
     QUERY_EV_DATA_NO_OCPP,
     QUERY_EV_DATA_WITH_DISPATCHES,
     QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+    VEHICLE_LINK_BROKEN_STATES,
     WEEKDAYS,
     WEEKEND,
 )
@@ -225,6 +228,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data = {**data, **await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": ev_id})}
 
         self._sync_device_info(_ev_device(data))
+        self._update_vehicle_link_issue(data)
         return _with_legacy_keys(data)
 
     async def _async_query_ev(
@@ -277,6 +281,30 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         model = ev.get("model")
         if (device.manufacturer, device.model) != (manufacturer, model):
             registry.async_update_device(device.id, manufacturer=manufacturer, model=model)
+
+    def _update_vehicle_link_issue(self, data: dict[str, Any]) -> None:
+        """Raise a repair when E.ON reports a problem with its link to the car.
+
+        Cleared again as soon as the alerts and the broken state are gone.
+        """
+        ev = _ev_device(data)
+        problem = vehicle_link_problem(ev)
+        issue_id = vehicle_link_issue_id(self._entry.entry_id)
+        if problem:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_VEHICLE_LINK,
+                translation_placeholders={
+                    "vehicle": ev.get("name") or "your vehicle",
+                    "details": problem,
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     def _remember_device_id(self, device_id: str) -> None:
         """Store the EV's device ID (first sight, or a different car was linked)."""
@@ -481,3 +509,26 @@ def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
         "vehicleChargingPreferences": prefs,
         "plannedDispatches": dispatches,
     }
+
+
+def vehicle_link_issue_id(entry_id: str) -> str:
+    """The repair issue raised for this entry when E.ON loses the car."""
+    return f"{ISSUE_VEHICLE_LINK}_{entry_id}"
+
+
+def vehicle_link_problem(ev: dict[str, Any]) -> str | None:
+    """Describe what is wrong with E.ON's link to the vehicle, or None if nothing.
+
+    Uses E.ON's own alert messages (latest first) and the device states that mean
+    E.ON can't control the car until it is reconnected in the E.ON Next app.
+    """
+    if not ev:
+        return None
+    messages = [a.get("message") for a in (ev.get("alerts") or []) if a and a.get("message")]
+    state = ((ev.get("status") or {}).get("currentState") or "").upper()
+    if state in VEHICLE_LINK_BROKEN_STATES:
+        reason = "E.ON has lost the connection to the vehicle" if state == "LOST_CONNECTION" else (
+            "E.ON's authorisation with the car maker failed"
+        )
+        messages.append(f"{reason} ({state.lower()})")
+    return "; ".join(messages) or None
