@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
+from homeassistant.helpers.aiohttp_client import SERVER_SOFTWARE
 
 from .const import GRAPHQL_URL, MUTATION_OBTAIN_TOKEN, QUERY_ACCOUNTS
 
@@ -40,6 +41,38 @@ class InvalidAuthError(Exception):
     """Raised when E.ON Next rejects the API key."""
 
 
+def create_session() -> aiohttp.ClientSession:
+    """Create the integration's own HTTP session.
+
+    Home Assistant's shared session keeps cookies and pooled connections for
+    the life of the process, so once E.ON Next's CDN starts refusing it only a
+    full restart cleared it (2026-11-28 and 2026-12-03; an integration reload
+    did not, and curl from the same host and IP was fine throughout). This
+    session has its own connector, so nothing is shared with other
+    integrations, and it never stores cookies, so every reload (and every
+    CDN block, which makes the coordinator swap in a new one) starts from a
+    clean slate. The API authenticates with a bearer token and needs no
+    cookies.
+
+    Must be called from the event loop, and the caller must close it.
+    """
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        headers={"User-Agent": SERVER_SOFTWARE},
+    )
+
+
+def set_cookie_names(headers: Any) -> list[str]:
+    """Return the names of the cookies a response tried to set.
+
+    Names only: cookie values can identify a session, so they are never logged.
+    """
+    return [
+        cookie.split("=", 1)[0].strip() for cookie in headers.getall("Set-Cookie", [])
+    ]
+
+
 def is_edge_block(status: int, headers: Any) -> bool:
     """Return True for a 403 from the CDN rather than from the Kraken API.
 
@@ -66,12 +99,15 @@ async def async_post(
     """
     for attempt in range(_EDGE_BLOCK_RETRIES + 1):
         response = await session.post(GRAPHQL_URL, json=json, headers=headers)
+        cookies = set_cookie_names(response.headers)
+        if cookies:
+            _LOGGER.debug("E.ON Next response set cookies (names only): %s", cookies)
         if attempt < _EDGE_BLOCK_RETRIES and is_edge_block(
             response.status, response.headers
         ):
             _LOGGER.warning(
                 "E.ON Next request blocked by its CDN (HTTP 403, attempt %s of %s); "
-                "retrying on a new connection. Edge: %s",
+                "retrying on a new connection. Edge: %s; cookies set (names only): %s",
                 attempt + 1,
                 _EDGE_BLOCK_RETRIES + 1,
                 {
@@ -79,6 +115,7 @@ async def async_post(
                     for name in _DIAGNOSTIC_HEADERS
                     if name.startswith(("X-Amz-Cf", "X-Cache")) and name in response.headers
                 },
+                cookies,
             )
             # close() drops the connection instead of returning it to the pool
             response.close()
@@ -116,11 +153,13 @@ async def async_check_response(response: aiohttp.ClientResponse, request: str) -
     }
 
     _LOGGER.warning(
-        "E.ON Next %s returned HTTP %s %s; headers %s; body: %s",
+        "E.ON Next %s returned HTTP %s %s; headers %s; cookies set (names only): %s; "
+        "body: %s",
         request,
         response.status,
         response.reason,
         headers,
+        set_cookie_names(response.headers),
         snippet or "<empty>",
     )
 
