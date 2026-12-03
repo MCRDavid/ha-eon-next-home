@@ -162,10 +162,14 @@ async def async_obtain_token(
     return data["token"], int(data["payload"]["exp"])
 
 
-async def async_get_account_number(
+async def async_get_account_numbers(
     session: aiohttp.ClientSession, token: str
-) -> str:
-    """Return the first account number visible to this token."""
+) -> list[str]:
+    """Return every account number visible to this token.
+
+    A login can see several accounts, e.g. an import account plus a separate
+    solar export account, so the caller must let the user choose.
+    """
     async with async_post(
         session,
         json={"query": QUERY_ACCOUNTS},
@@ -175,7 +179,8 @@ async def async_get_account_number(
         result: dict[str, Any] = await response.json()
 
     accounts = ((result.get("data") or {}).get("viewer") or {}).get("accounts") or []
-    if not accounts:
+    numbers = [a["number"] for a in accounts if a.get("number")]
+    if not numbers:
         raise InvalidAuthError("No E.ON Next accounts found for this API key")
 
-    return accounts[0]["number"]
+    return numbers

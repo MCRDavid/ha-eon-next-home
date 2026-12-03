@@ -109,7 +109,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 1. Go to **Settings → Devices & Services → Add Integration**
 2. Search for **E.ON Next Home**
 3. Enter your E.ON Next account **API key** (starts with `sk_live_`)
-4. Click **Submit** — the integration will authenticate and discover your account
+4. Click **Submit** — the integration will authenticate and discover your account. If your login can see more than one account (for example a solar export account), you will be asked to choose one. To switch later, use **Reconfigure** on the integration
 
 > Your API key is stored locally in Home Assistant's config store and is only used to authenticate with the E.ON Next API.
 
