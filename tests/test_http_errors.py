@@ -50,7 +50,7 @@ async def test_body_is_truncated(aiohttp_server, caplog):
     async with aiohttp.ClientSession() as session:
         with patch.object(auth, "GRAPHQL_URL", str(server.make_url("/v1/graphql/"))):
             with pytest.raises(aiohttp.ClientResponseError) as exc:
-                await auth.async_get_account_number(session, "tok")
+                await auth.async_get_account_numbers(session, "tok")
 
     assert exc.value.status == 429
     assert "account lookup" in exc.value.message
