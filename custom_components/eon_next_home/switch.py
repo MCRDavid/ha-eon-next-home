@@ -13,9 +13,19 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTRIBUTION, DOMAIN
-from .coordinator import EonNextEVCoordinator
+from .coordinator import EonNextEVCoordinator, _ev_device
 
 _LOGGER = logging.getLogger(__name__)
+
+# Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
+# SmartControlAction enum values: SUSPEND | UNSUSPEND
+MUTATION_SMART_CONTROL = """
+mutation UpdateSmartControl($deviceId: ID!, $action: SmartControlAction!) {
+  updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action }) {
+    id
+  }
+}
+"""
 
 # Input type: UpdateBoostChargeInput { deviceId: String!, action: UpdateBoostChargeAction! }
 # UpdateBoostChargeAction enum values: BOOST | CANCEL
@@ -37,6 +47,7 @@ async def async_setup_entry(
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
     async_add_entities([
         EonNextEVBoostChargeSwitch(coordinator),
+        EonNextEVSmartControlSwitch(coordinator),
     ])
 
 
@@ -129,4 +140,80 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
         except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
             self._rollback()
             raise HomeAssistantError(f"Couldn't {verb} the boost charge: {err}") from err
+        await self.coordinator.async_request_refresh()
+
+
+class EonNextEVSmartControlSwitch(CoordinatorEntity[EonNextEVCoordinator], SwitchEntity):
+    """Switch for E.ON's smart control of the EV (the app's pause/resume).
+
+    ON  = E.ON plans and controls charging (normal).
+    OFF = smart control suspended: E.ON stops planning and leaves the car alone,
+          e.g. while away or to charge on your own terms. Turn back on to resume.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_name = "Smart Charging"
+    _attr_icon = "mdi:ev-station"
+    _attr_device_class = SwitchDeviceClass.SWITCH
+
+    def __init__(self, coordinator: EonNextEVCoordinator) -> None:
+        """Initialise the switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.account_number}_smart_control"
+        self._attr_device_info = coordinator.device_info
+        # Optimistic state: held between mutation and next coordinator refresh
+        self._optimistic_on: bool | None = None
+
+    def _suspended(self) -> bool | None:
+        ev = _ev_device(self.coordinator.data)
+        value = (ev.get("status") or {}).get("isSuspended")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True while E.ON's smart control is active (not suspended)."""
+        if self._optimistic_on is not None:
+            return self._optimistic_on
+        suspended = self._suspended()
+        return None if suspended is None else not suspended
+
+    @property
+    def assumed_state(self) -> bool:
+        """Tell HA we use optimistic state so it renders correctly."""
+        return self._optimistic_on is not None
+
+    def _handle_coordinator_update(self) -> None:
+        """Clear optimistic state when fresh data arrives."""
+        self._optimistic_on = None
+        super()._handle_coordinator_update()
+
+    async def async_turn_on(self, **kwargs) -> None:
+        """Resume smart control."""
+        await self._send(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        """Suspend smart control."""
+        await self._send(False)
+
+    async def _send(self, on: bool) -> None:
+        # Raise rather than log, so the UI and any automation calling the
+        # service see that E.ON didn't take the change
+        verb = "resume" if on else "suspend"
+        device_id = self.coordinator.ev_device_id or self.coordinator.device_id
+        if not device_id:
+            raise HomeAssistantError(
+                f"Can't {verb} smart charging: the EV's device ID isn't known yet"
+            )
+        self._optimistic_on = on
+        self.async_write_ha_state()
+        try:
+            await self.coordinator.async_graphql_mutation(
+                MUTATION_SMART_CONTROL,
+                {"deviceId": device_id, "action": "UNSUSPEND" if on else "SUSPEND"},
+            )
+        except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+            self._optimistic_on = None
+            self.async_write_ha_state()
+            raise HomeAssistantError(f"Couldn't {verb} E.ON smart charging: {err}") from err
         await self.coordinator.async_request_refresh()
