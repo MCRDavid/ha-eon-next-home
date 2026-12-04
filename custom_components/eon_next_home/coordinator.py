@@ -52,6 +52,28 @@ _EDGE_BLOCK_KEY = f"{DOMAIN}_edge_block_until"
 _TOKEN_EXPIRED_CODE = "KT-CT-1124"
 
 
+def _describe_graphql_error(error: dict[str, Any]) -> str:
+    """A GraphQL error's message plus Kraken's details, when it gives any.
+
+    Kraken puts the useful part of a rejected mutation in extensions: a bare
+    "Serializer validation error." says nothing on its own, while
+    validationErrors names the field and the rule it broke.
+    """
+    message = error.get("message") or "unknown"
+    extensions = error.get("extensions") or {}
+    details: list[str] = []
+    for item in extensions.get("validationErrors") or []:
+        if not isinstance(item, dict) or not item.get("message"):
+            continue
+        path = item.get("inputPath") or item.get("path")
+        where = ".".join(str(p) for p in path) if isinstance(path, list) and path else ""
+        details.append(f"{where}: {item['message']}" if where else str(item["message"]))
+    description = extensions.get("errorDescription")
+    if description and description != message and description not in details:
+        details.insert(0, str(description))
+    return f"{message} ({'; '.join(details)})" if details else message
+
+
 def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     """Whether a GraphQL error says the token has expired.
 
@@ -339,7 +361,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 async with self._token_lock:
                     await self._do_token_refresh()
                 return await self._graphql_query(query, variables, mutation, retried=True)
-            msgs = [e.get("message", "unknown") for e in result["errors"]]
+            msgs = [_describe_graphql_error(e) for e in result["errors"]]
             prefix = "GraphQL mutation failed" if mutation else "GraphQL errors"
             raise UpdateFailed(f"{prefix}: {'; '.join(msgs)}")
 

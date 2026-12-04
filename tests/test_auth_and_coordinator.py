@@ -896,6 +896,37 @@ async def test_a_blocked_mutation_starts_the_cdn_pause(make_coord) -> None:
     assert coord._blocked_until > time.monotonic() + 3500
 
 
+async def test_mutation_errors_include_krakens_validation_details(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(200, json_data={"errors": [{
+        "message": "Serializer validation error.",
+        "extensions": {
+            "errorCode": "KT-CT-1121",
+            "errorDescription": "Invalid input.",
+            "validationErrors": [
+                {"message": "All schedules must match.", "inputPath": ["input", "schedules"]},
+                {"message": "No path here."},
+                "not a dict",
+            ],
+        },
+    }]}))
+    with pytest.raises(UpdateFailed) as err:
+        await coord.async_graphql_mutation("m", {})
+    assert str(err.value) == (
+        "GraphQL mutation failed: Serializer validation error. "
+        "(Invalid input.; input.schedules: All schedules must match.; No path here.)"
+    )
+
+
+async def test_errors_without_details_keep_the_plain_message(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(200, json_data={"errors": [
+        {"message": "Nope.", "extensions": {"errorDescription": "Nope."}},
+    ]}))
+    with pytest.raises(UpdateFailed, match=r"^GraphQL mutation failed: Nope\.$"):
+        await coord.async_graphql_mutation("m", {})
+
+
 async def test_mutation_errors_are_reported(make_coord) -> None:
     coord = make_coord()
     errors = {"errors": [{"message": "nope"}, {}]}
