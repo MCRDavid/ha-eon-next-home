@@ -49,6 +49,8 @@ Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT includ
 | Smart Charge Energy | Total kWh planned for the upcoming session | — |
 | Battery Capacity | Vehicle battery size (kWh) | Diagnostic |
 | Charger Max Power | Charger rated power (kW) | Diagnostic |
+| Last Charging Session | kWh added in the most recent finished charging session (E.ON lists a session once it ends; brief connections that added nothing are skipped). Attributes `start`, `end`, `soc_change`, `soc_final` and `recent_sessions` (the last 10, including any that added nothing). Updated every 30 minutes | — |
+| Charged Last 24 Hours | kWh delivered in E.ON's completed charging slots over the last 24 hours. Attribute `slots` (each with `energy_kwh` and `location`: `at_home` / `away`). Updated every 30 minutes | — |
 | Electricity Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
 | Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
 | Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |

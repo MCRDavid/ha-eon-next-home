@@ -29,6 +29,7 @@ from .energy import (
     EonNextTariffCoordinator,
 )
 from .energy_entity import EonNextTariffEntity
+from .history import EonNextChargingHistoryCoordinator
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -177,6 +178,11 @@ async def async_setup_entry(
     entities: list[SensorEntity] = [
         EonNextEVSensor(data.ev, description) for description in SENSOR_DESCRIPTIONS
     ]
+    if data.history is not None:
+        entities += [
+            EonNextLastSessionSensor(data.history, data.ev),
+            EonNextCharged24hSensor(data.history, data.ev),
+        ]
     for fuel in data.consumption.fuels:
         entities += [
             EonNextRateSensor(data.tariffs, fuel),
@@ -317,3 +323,86 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
     def native_value(self) -> datetime | None:
         """Return when the latest reading ends."""
         return (self.coordinator.data or {}).get(self.fuel)
+
+
+class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
+    """Base for sensors fed by the charging history coordinator (EV device)."""
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+    _key = ""
+
+    def __init__(
+        self,
+        coordinator: EonNextChargingHistoryCoordinator,
+        ev: EonNextEVCoordinator,
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{ev.account_number}_{self._key}"
+        self._attr_device_info = ev.device_info
+
+
+class EonNextLastSessionSensor(_EonNextHistorySensor):
+    """Energy added in the most recent finished charging session.
+
+    E.ON only lists a session once it has ended, and records brief connections
+    that added nothing (plugging in, a test start) as sessions too. Those would
+    hide the real last charge, so the state is the latest session that added
+    energy; every session is still in recent_sessions.
+    """
+
+    _attr_name = "Last Charging Session"
+    _attr_icon = "mdi:ev-station"
+    _key = "last_charging_session"
+    # Up to ten sessions: useful to look at, not worth a copy per state change
+    _unrecorded_attributes = frozenset({"recent_sessions"})
+
+    def _sessions(self) -> list[dict[str, Any]]:
+        return (self.coordinator.data or {}).get("sessions") or []
+
+    def _latest(self) -> dict[str, Any]:
+        sessions = self._sessions()
+        return next((s for s in sessions if s.get("energy_kwh")), sessions[0] if sessions else {})
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the kWh added in the latest session that added any."""
+        return self._latest().get("energy_kwh")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Start, end and state-of-charge figures, plus the recent sessions."""
+        sessions = self._sessions()
+        latest = self._latest()
+        return {
+            "start": latest.get("start"),
+            "end": latest.get("end"),
+            "soc_change": latest.get("soc_change"),
+            "soc_final": latest.get("soc_final"),
+            "recent_sessions": sessions,
+        }
+
+
+class EonNextCharged24hSensor(_EonNextHistorySensor):
+    """Energy E.ON delivered in completed smart-charge slots over the last 24 h."""
+
+    _attr_name = "Charged Last 24 Hours"
+    _attr_icon = "mdi:battery-clock"
+    _key = "charged_last_24h"
+    _unrecorded_attributes = frozenset({"slots"})
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the kWh delivered in completed slots in the last 24 hours."""
+        completed = (self.coordinator.data or {}).get("completed")
+        return completed.get("total_kwh") if completed else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Every completed slot, with where the car was (at_home / away)."""
+        completed = (self.coordinator.data or {}).get("completed") or {}
+        return {"slots": completed.get("slots") or []}

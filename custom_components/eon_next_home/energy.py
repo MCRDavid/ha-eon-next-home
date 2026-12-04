@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from homeassistant.components.recorder import get_instance
@@ -54,6 +54,9 @@ from .const import (
 )
 from .coordinator import EonNextEVCoordinator
 
+if TYPE_CHECKING:
+    from .history import EonNextChargingHistoryCoordinator
+
 _LOGGER = logging.getLogger(__name__)
 
 FUELS = ("electricity", "gas")
@@ -67,6 +70,8 @@ class EonNextData:
     ev: EonNextEVCoordinator
     tariffs: EonNextTariffCoordinator
     consumption: EonNextConsumptionCoordinator
+    # Charging sessions and completed slots (history.py)
+    history: EonNextChargingHistoryCoordinator | None = None
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────
