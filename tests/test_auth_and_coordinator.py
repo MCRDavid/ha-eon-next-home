@@ -1415,3 +1415,228 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     assert f"{DOMAIN}_consumption_import" in [c.args[3] for c in background.call_args_list if len(c.args) > 3]
     assert integration._noop in [cb for cb, _ in data.consumption._listeners.values()]
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("error", "strict", "expected"),
+    [
+        # no "expired" in the message: never a token expiry, strict or not
+        ({"message": "Bad token", "extensions": {"errorCode": "KT-CT-1124"}}, True, False),
+        ({"message": "Bad token"}, False, False),
+        ({}, False, False),
+        ({"message": None}, True, False),
+        # lenient (queries): any "expired" message counts
+        ({"message": "The boost window has EXPIRED."}, False, True),
+        # strict (mutations): needs the token code, or "jwt" / "token" in the message
+        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-1124"}}, True, True),
+        ({"message": "JWT expired"}, True, True),
+        ({"message": "Token expired"}, True, True),
+        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}}, True, False),
+        ({"message": "Offer expired", "extensions": None}, True, False),
+        ({"message": "Offer expired"}, True, False),
+    ],
+)
+def test_is_token_expiry(error, strict, expected) -> None:
+    assert coord_mod._is_token_expiry(error, strict=strict) is expected
+
+
+def test_a_malformed_validation_error_does_not_hide_the_ones_after_it() -> None:
+    error = {"message": "Bad.", "extensions": {"validationErrors": [
+        "not a dict", {"inputPath": ["x"]}, {"message": "Second.", "path": ["input", "time"]},
+    ]}}
+    assert coord_mod._describe_graphql_error(error) == "Bad. (input.time: Second.)"
+
+
+@pytest.mark.parametrize("path", ["input.time", ("input", "time"), None, []])
+def test_a_validation_path_that_is_not_a_non_empty_list_is_left_out(path) -> None:
+    error = {"message": "Bad.", "extensions": {"validationErrors": [{"message": "Why.", "inputPath": path}]}}
+    assert coord_mod._describe_graphql_error(error) == "Bad. (Why.)"
+
+
+def test_legacy_keys_leave_unknown_values_as_none() -> None:
+    ev = {
+        "deviceType": "ELECTRIC_VEHICLES",
+        "preferences": {"schedules": [{"dayOfWeek": "SATURDAY", "max": 80}]},
+    }
+    legacy = coord_mod._with_legacy_keys({"devices": [ev], "flexPlannedDispatches": [{"start": "s"}]})
+    assert legacy["registeredKrakenflexDevice"]["status"] is None
+    assert legacy["vehicleChargingPreferences"] == {
+        "weekdayTargetTime": None,
+        "weekdayTargetSoc": None,
+        "weekendTargetTime": None,
+        "weekendTargetSoc": 80,
+    }
+    assert legacy["plannedDispatches"][0]["meta"]["source"] is None
+
+
+def test_legacy_preferences_exist_when_only_the_weekday_schedule_is_set() -> None:
+    ev = {
+        "deviceType": "ELECTRIC_VEHICLES",
+        "preferences": {"schedules": [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": 90}]},
+    }
+    prefs = coord_mod._with_legacy_keys({"devices": [ev]})["vehicleChargingPreferences"]
+    assert (prefs["weekdayTargetTime"], prefs["weekendTargetTime"]) == ("07:00", None)
+    assert coord_mod._with_legacy_keys({"devices": [{"deviceType": "ELECTRIC_VEHICLES"}]})["vehicleChargingPreferences"] is None
+
+
+# ── Mutation-testing gaps in the coordinator ───────────────────────────────────
+
+
+async def test_set_preferences_without_a_device_id_says_why(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
+    coord.data = {"devices": []}
+    with pytest.raises(HomeAssistantError) as err:
+        await coord.async_set_preferences("07:00", 90)
+    assert str(err.value) == "Can't set charging preferences: the EV's device ID isn't known yet"
+
+
+async def test_ocpp_removal_is_remembered_and_logged_with_the_cause(make_coord, caplog) -> None:
+    coord = make_coord()
+    removed = UpdateFailed("Cannot query field 'ocppConnection' on type 'Query'.")
+    with caplog.at_level(logging.WARNING), patch.object(
+        coord, "async_graphql_query", AsyncMock(side_effect=[removed, {"devices": []}])
+    ):
+        await coord._async_query_ev(False, {})
+    assert coord._ocpp_supported is False
+    assert caplog.messages == [
+        "E.ON Next no longer answers ocppConnection "
+        "(Cannot query field 'ocppConnection' on type 'Query'.); Charger Online will stay unknown"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("with_dispatches", "expected"),
+    [(True, QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP), (False, QUERY_EV_DATA_NO_OCPP)],
+)
+async def test_the_no_ocpp_query_is_sent_with_the_variables(make_coord, with_dispatches, expected) -> None:
+    coord = make_coord()
+    coord._ocpp_supported = False
+    q = AsyncMock(return_value={"ok": 1})
+    with patch.object(coord, "async_graphql_query", q):
+        assert await coord._async_query_ev(with_dispatches, {"deviceId": "D"}) == {"ok": 1}
+    q.assert_awaited_once_with(expected, {"deviceId": "D"})
+
+
+async def test_a_failed_combined_query_is_logged_before_refetching(make_coord, caplog) -> None:
+    coord = make_coord()
+    q = AsyncMock(side_effect=[
+        UpdateFailed("GraphQL errors: transient"),
+        {"devices": [_ev("DEV1")], "flexPlannedDispatches": []},
+    ])
+    with caplog.at_level(logging.DEBUG), patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    assert "Combined EV query failed (GraphQL errors: transient); refetching devices" in caplog.messages
+
+
+async def test_update_without_an_ev_adds_an_empty_dispatch_list(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": []})):
+        out = await coord._async_update_data()
+    assert out["flexPlannedDispatches"] == []
+
+
+async def test_a_car_without_a_make_is_filed_under_e_on_next(hass, make_coord) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    coord = make_coord()
+    registry = dr.async_get(hass)
+    device = registry.async_get_or_create(
+        config_entry_id=coord._entry.entry_id,
+        identifiers={(DOMAIN, ACCOUNT)},
+        manufacturer="Tesla",
+        model="Model 3",
+    )
+    q = AsyncMock(return_value={"devices": [_ev("DEV1")], "flexPlannedDispatches": []})
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    assert registry.async_get(device.id).manufacturer == "E.ON Next"
+
+
+async def test_the_repair_names_an_unnamed_vehicle_generically(hass, make_coord) -> None:
+    from homeassistant.helpers import issue_registry as ir
+
+    coord = make_coord()
+    ev = {**_ev("DEV1"), "name": None}
+    ev["status"] = {**ev["status"], "currentState": "LOST_CONNECTION"}
+    q = AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})
+    with patch.object(coord, "async_graphql_query", q):
+        await coord._async_update_data()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}")
+    assert issue.translation_placeholders["vehicle"] == "your vehicle"
+
+
+async def test_a_mutation_stays_a_mutation_after_a_401_retry(make_coord) -> None:
+    coord = make_coord()
+    coord._session = FakeSession(FakeResponse(401), FakeResponse(500))
+    with patch.object(coord, "_do_token_refresh", AsyncMock()):
+        with pytest.raises(UpdateFailed, match="during GraphQL mutation"):
+            await coord.async_graphql_mutation("m", {})
+
+
+async def test_a_mutation_stays_a_mutation_after_an_expiry_retry(make_coord) -> None:
+    coord = make_coord()
+    expired = {"errors": [{"message": "JWT has expired"}]}
+    other = {"errors": [{"message": "nope"}]}
+    coord._session = FakeSession(FakeResponse(200, json_data=expired), FakeResponse(200, json_data=other))
+    with patch.object(coord, "_do_token_refresh", AsyncMock()):
+        with pytest.raises(UpdateFailed, match="^GraphQL mutation failed: nope$"):
+            await coord.async_graphql_mutation("m", {})
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_setup_wires_up_the_charging_history_coordinator(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    from homeassistant.config_entries import ConfigEntry
+
+    from custom_components.eon_next_home.history import EonNextChargingHistoryCoordinator
+
+    entry = _integration_entry(hass)
+    names = []
+    original = ConfigEntry.async_create_background_task
+
+    def spy(self, hass_, target, name, *args, **kwargs):
+        names.append(name)
+        return original(self, hass_, target, name, *args, **kwargs)
+
+    with patch.object(ConfigEntry, "async_create_background_task", spy):
+        assert await _set_up(hass, entry)
+
+    stored = hass.data[DOMAIN][entry.entry_id]
+    assert isinstance(stored.history, EonNextChargingHistoryCoordinator)
+    assert stored.history.hass is hass
+    assert stored.history._ev is stored.ev
+    assert f"{DOMAIN}_charging_history" in names
+
+
+async def test_a_gateway_timeout_on_an_odd_number_of_hours_splits_on_a_whole_hour(hass) -> None:
+    from datetime import UTC, datetime
+
+    from custom_components.eon_next_home import energy
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ACCOUNT, data={**BASE_DATA})
+    entry.add_to_hass(hass)
+    ev = coord_mod.EonNextEVCoordinator(hass, entry)
+    try:
+        coord = energy.EonNextConsumptionCoordinator(hass, entry, ev, MagicMock())
+        start = datetime(2026, 10, 1, tzinfo=UTC)
+        end = start + timedelta(hours=13)
+        calls = []
+
+        async def fake_query(property_id, fuel, s, e, limit):
+            calls.append((s, e))
+            if e - s > timedelta(hours=8):
+                err = UpdateFailed("E.ON Next API error 504")
+                err.__cause__ = aiohttp.ClientResponseError(MagicMock(), (), status=504)
+                raise err
+            return []
+
+        coord._async_query_measurements = fake_query
+        with patch.object(energy.asyncio, "sleep", AsyncMock()):
+            await coord._async_query_split_on_timeout("1", "gas", start, end, 10)
+        middle = start + timedelta(hours=6)
+        assert calls == [(start, end), (start, middle), (middle, end)]
+    finally:
+        await ev._session.close()

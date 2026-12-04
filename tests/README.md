@@ -28,11 +28,10 @@ wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh results  # list su
 wsl -d Ubuntu -- bash /mnt/c/<path to repo>/scripts/mutate.sh show <mutant name>
 ```
 
-Last full run (`__init__.py`, `auth.py`, `coordinator.py`, `energy.py`): 1,502 mutants, 1,484
-killed, 18 survived. All 18 are equivalent, so any other survivor is a real gap:
-header lookups are case-insensitive, `.split("=", 2)[0]` equals `.split("=", 1)[0]`,
-`parse_datetime("XXXX")` is `None` like `""`, `retried=None` is falsy like `False`,
-`int(x / 60)` equals `int(x // 60)` for positive numbers, and similar.
+Last full run (`__init__.py`, `auth.py`, `coordinator.py`, `energy.py`): no survivors. Mutants
+that cannot change behaviour (header lookups are case-insensitive, `parse_datetime("XXXX")` is
+`None` like `""`, `int(x / 60)` equals `int(x // 60)` for positive numbers, and similar) are
+skipped with a `# pragma: no mutate: <reason>` comment on their line, so any survivor is a real gap.
 
 Tests that fake an API call in a loop use `_guard` so a mutant that makes the loop infinite
 fails fast. Without it the test fake piles up memory until the machine runs out.
@@ -41,15 +40,15 @@ WSL shuts down when no `wsl` session is attached, which kills a detached run: ke
 command open. If a run is cut short, `mutmut run` resumes where it stopped.
 
 A weekly GitHub Actions job (`.github/workflows/mutation.yml`, Mondays 03:00 UTC, or run it by hand
-from the Actions tab) does the same run on Linux and fails if more than 18 mutants survive
-(`MAX_SURVIVORS`). The full list is attached to the run as the `mutmut-results` artifact. If it
-fails, look at the new survivors: add a test for a real gap, or raise `MAX_SURVIVORS` for a new
-equivalent mutant.
+from the Actions tab) does the same run on Linux and fails if any mutant survives
+(`MAX_SURVIVORS: 0`). The full list is attached to the run as the `mutmut-results` artifact. If it
+fails, add a test for the gap. For a mutant that cannot change behaviour, add
+`# pragma: no mutate: <reason>` to its line (it skips every mutation on that line).
 
 Line coverage (`pytest --cov=custom_components.eon_next_home`): 87% overall. The four mutated modules,
 `const.py` and `energy_entity.py` are at 100%. Weakest: `config_flow.py` 33%, `switch.py` 65%,
 `time.py` 69%, `number.py` 77%, `binary_sensor.py` 85%, `sensor.py` 92%.
 
 Config is in `pyproject.toml`. The platform files (`sensor.py` and similar) are not mutated. Log
-wording and sleep lengths are mostly pinned too, but don't write brittle tests for any new
-equivalent mutant: ignore it.
+wording and sleep lengths are mostly pinned too, but don't write brittle tests for a new
+equivalent mutant: mark it with the pragma.

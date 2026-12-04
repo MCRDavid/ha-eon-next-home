@@ -19,10 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      # Survivors that are equivalent mutants (the change can't alter behaviour), listed in
-      # tests/README.md. More than this means a new gap in the tests, or a new equivalent
-      # mutant: look at the results artifact, then add a test or raise this number.
-      MAX_SURVIVORS: 18
+      # Equivalent mutants are marked "# pragma: no mutate" in the source, with the reason, so
+      # any survivor is a real gap in the tests: look at the results artifact and add a test.
+      MAX_SURVIVORS: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,6 +60,6 @@ jobs:
             exit 1
           fi
           if [ "$survived" -gt "$MAX_SURVIVORS" ]; then
-            echo "::error::$survived mutants survived, more than the $MAX_SURVIVORS known equivalent ones"
+            echo "::error::$survived mutants survived, more than the $MAX_SURVIVORS allowed"
             exit 1
           fi
