@@ -42,42 +42,75 @@ query {
 }
 """
 
-# Single request that fetches all data we need.
-QUERY_ALL_DATA = """
-query GetEVData($accountNumber: String!) {
-  registeredKrakenflexDevice(accountNumber: $accountNumber) {
-    krakenflexDeviceId
-    vehicleBatterySizeInKwh
-    chargePointPowerInKw
-    chargePointMake
-    chargePointModel
-    status
-  }
-  vehicleChargingPreferences(accountNumber: $accountNumber) {
-    weekdayTargetTime
-    weekdayTargetSoc
-    weekendTargetTime
-    weekendTargetSoc
-    minimumSocPercentage
-    maximumSocPercentage
-  }
+# Kraken has deprecated the queries this integration first used
+# (registeredKrakenflexDevice, vehicleChargingPreferences and plannedDispatches,
+# all past their removal dates on E.ON's API) in favour of `devices` and
+# `flexPlannedDispatches`. Planned dispatches are per device, so they need the EV's
+# device ID: once it is known one request fetches everything.
+_EV_DEVICE_FIELDS = """
   devices(accountNumber: $accountNumber) {
     id
-    status { current }
     name
     deviceType
+    status { current currentState isSuspended }
+    preferences { schedules { dayOfWeek time max } }
+    ... on SmartFlexVehicle {
+      make
+      model
+      vehicleBatterySize
+      chargePointPowerOutput
+    }
   }
+"""
+
+# Deprecated too (removal on or after 2027-01-23). Kept in its own fragment so it
+# can be dropped from the request the moment E.ON removes it, without taking the
+# rest of the EV data down with it.
+_OCPP_FIELDS = """
   ocppConnection(accountNumber: $accountNumber) {
     isConnected
   }
-  plannedDispatches(accountNumber: $accountNumber) {
+"""
+
+_DISPATCH_FIELDS = """
+  flexPlannedDispatches(deviceId: $deviceId) {
     start
     end
-    delta
-    meta { source location }
+    type
+    energyAddedKwh
   }
-}
 """
+
+QUERY_EV_DATA = (
+    "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + _OCPP_FIELDS + "}"
+)
+
+QUERY_EV_DATA_WITH_DISPATCHES = (
+    "query GetEVDataAndDispatches($accountNumber: String!, $deviceId: String!) {"
+    + _EV_DEVICE_FIELDS
+    + _OCPP_FIELDS
+    + _DISPATCH_FIELDS
+    + "}"
+)
+
+# The same two without ocppConnection, used once E.ON rejects that field
+QUERY_EV_DATA_NO_OCPP = "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + "}"
+
+QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP = (
+    "query GetEVDataAndDispatches($accountNumber: String!, $deviceId: String!) {"
+    + _EV_DEVICE_FIELDS
+    + _DISPATCH_FIELDS
+    + "}"
+)
+
+QUERY_DISPATCHES = "query GetDispatches($deviceId: String!) {" + _DISPATCH_FIELDS + "}"
+
+# flexPlannedDispatches.type -> the meta.source values plannedDispatches used, which
+# the boost switch and the slot attributes report
+DISPATCH_TYPE_SOURCES = {"SMART": "smart-charge", "BOOST": "bump-charge", "TEST": "test-charge"}
+
+WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")
+WEEKEND = ("SATURDAY", "SUNDAY")
 
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
@@ -193,16 +226,20 @@ MEASUREMENT_FILTERS = {
     "gas": {"gasFilters": {"readingFrequencyType": "THIRTY_MIN_INTERVAL"}},
 }
 
-# GraphQL mutation for writing EV charging preferences.
-# Requires all five fields; accountNumber is part of the input object.
-# Weekend values must be supplied but are not exposed in the E.ON Next app UI —
-# we mirror them from the current coordinator state to avoid unintended changes.
-MUTATION_SET_VEHICLE_PREFS = """
-mutation SetVehicleChargingPreferences($input: VehicleChargingPreferencesInput!) {
-  setVehicleChargePreferences(input: $input) {
-    krakenflexDevice {
-      krakenflexDeviceId
-    }
+# Writes the EV's charging preferences (replaces setVehicleChargePreferences, whose
+# removal date has passed). Takes one schedule per day of the week, and Kraken
+# rejects a write whose days differ, so every day gets the same values.
+MUTATION_SET_DEVICE_PREFS = """
+mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
+  setDevicePreferences(input: $input) {
+    id
   }
 }
 """
+
+# SmartFlexDeviceState values in which Kraken can smart-charge the car right now
+# (at home, plugged in and controllable). Any other state means E.ON can't plan:
+# e.g. SMART_CONTROL_NOT_AVAILABLE (away or unplugged), LOST_CONNECTION, SMART_CONTROL_OFF.
+SMART_CONTROL_READY_STATES = frozenset(
+    {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
+)

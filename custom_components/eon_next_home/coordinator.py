@@ -12,7 +12,8 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -31,9 +32,16 @@ from .const import (
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
+    DISPATCH_TYPE_SOURCES,
     DOMAIN,
-    MUTATION_SET_VEHICLE_PREFS,
-    QUERY_ALL_DATA,
+    MUTATION_SET_DEVICE_PREFS,
+    QUERY_DISPATCHES,
+    QUERY_EV_DATA,
+    QUERY_EV_DATA_NO_OCPP,
+    QUERY_EV_DATA_WITH_DISPATCHES,
+    QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+    WEEKDAYS,
+    WEEKEND,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,6 +81,8 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._token_expiry: int = entry.data.get(CONF_TOKEN_EXPIRY, 0)  # Unix timestamp
         # The energy coordinators share this token, so refreshes must not race
         self._token_lock = asyncio.Lock()
+        # False once E.ON's API has removed the deprecated ocppConnection field
+        self._ocpp_supported = True
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -103,64 +113,52 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def device_info(self) -> DeviceInfo:
         """Return DeviceInfo for the EV device (used by all entity platforms)."""
-        data = self.data or {}
-        flex = data.get("registeredKrakenflexDevice") or {}
-        ev_device = next(
-            (
-                d
-                for d in (data.get("devices") or [])
-                if d.get("deviceType") == "ELECTRIC_VEHICLES"
-            ),
-            {},
-        )
+        ev_device = _ev_device(self.data)
         return DeviceInfo(
             identifiers={(DOMAIN, self.account_number)},
             name=ev_device.get("name", "E.ON Next EV"),
-            manufacturer=flex.get("chargePointMake", "E.ON Next"),
-            model=flex.get("chargePointModel"),
+            manufacturer=ev_device.get("make") or "E.ON Next",
+            model=ev_device.get("model"),
             configuration_url="https://home.eonnext.com",
         )
 
     @property
     def ev_device_id(self) -> str | None:
-        """Return the REST API device ID for the EV (from the devices query)."""
-        data = self.data or {}
-        ev_device = next(
-            (
-                d
-                for d in (data.get("devices") or [])
-                if d.get("deviceType") == "ELECTRIC_VEHICLES"
-            ),
-            None,
-        )
-        return ev_device.get("id") if ev_device else None
+        """Return the Kraken device ID of the EV (from the devices query)."""
+        return _ev_device(self.data).get("id")
 
     async def async_set_preferences(
         self,
         departure_time: str,
         target_soc: int,
     ) -> None:
-        """Write autopilot departure time and target SoC via the Kraken GraphQL API.
+        """Write the ready-by time and target SoC via setDevicePreferences.
 
-        Uses the setVehicleChargePreferences mutation.
         departure_time must be in "HH:MM" format; target_soc is a whole percentage.
-        Weekend values are read from the current coordinator state and passed through
-        unchanged (the E.ON Next app has no UI for them).
+        Kraken keeps one schedule per day but rejects a write whose days differ
+        ("Serializer validation error"), and the E.ON Next app and E.ON's own
+        updates (e.g. copying the car's charge limit) always set every day the
+        same. So the new values go to all seven days.
         """
-        # Preserve current weekend values — the mutation requires them
-        prefs: dict[str, Any] = (self.data or {}).get("vehicleChargingPreferences") or {}
-        wknd_time = (prefs.get("weekendTargetTime") or departure_time)[:5]
-        wknd_soc = int(prefs.get("weekendTargetSoc") or target_soc)
+        device_id = self.ev_device_id or self.device_id
+        if not device_id:
+            raise HomeAssistantError(
+                "Can't set charging preferences: the EV's device ID isn't known yet"
+            )
+
+        schedules = [
+            {"dayOfWeek": day, "time": departure_time[:5], "max": target_soc}
+            for day in (*WEEKDAYS, *WEEKEND)
+        ]
 
         await self.async_graphql_mutation(
-            MUTATION_SET_VEHICLE_PREFS,
+            MUTATION_SET_DEVICE_PREFS,
             {
                 "input": {
-                    "accountNumber": self.account_number,
-                    "weekdayTargetTime": departure_time[:5],
-                    "weekdayTargetSoc": target_soc,
-                    "weekendTargetTime": wknd_time,
-                    "weekendTargetSoc": wknd_soc,
+                    "deviceId": device_id,
+                    "mode": "CHARGE",
+                    "unit": "PERCENTAGE",
+                    "schedules": schedules,
                 }
             },
         )
@@ -191,21 +189,102 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ── DataUpdateCoordinator hook ─────────────────────────────────────────────
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch a fresh snapshot from the Kraken GraphQL API."""
-        data = await self.async_graphql_query(
-            QUERY_ALL_DATA, {"accountNumber": self.account_number}
+        """Fetch a fresh snapshot from the Kraken GraphQL API.
+
+        With the EV's device ID known, one request fetches the devices and the
+        planned dispatches. When the linked vehicle changes (E.ON smart-charges one
+        car at a time and the app can switch between them) that request either
+        fails or returns the old car's dispatches, so the devices are fetched on
+        their own and the dispatches again for the new ID.
+        """
+        variables = {"accountNumber": self.account_number}
+        data: dict[str, Any] | None = None
+        if self.device_id:
+            try:
+                data = await self._async_query_ev(
+                    True, {**variables, "deviceId": self.device_id}
+                )
+            except UpdateFailed as err:
+                # A GraphQL error here is usually the stored device ID no longer
+                # being on the account; anything else (connection, CDN) is re-raised
+                if not str(err).startswith("GraphQL errors"):
+                    raise
+                _LOGGER.debug("Combined EV query failed (%s); refetching devices", err)
+        if data is None:
+            data = await self._async_query_ev(False, variables)
+
+        ev_id = _ev_device(data).get("id")
+        if not ev_id:
+            data = {**data, "flexPlannedDispatches": []}
+        elif ev_id != self.device_id or "flexPlannedDispatches" not in data:
+            # New or changed car, or the combined query failed and the fallback
+            # had no dispatches. Without this the slots would read as empty for
+            # a poll and smart_charging_scheduled would flicker off.
+            if ev_id != self.device_id:
+                self._remember_device_id(ev_id)
+            data = {**data, **await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": ev_id})}
+
+        self._sync_device_info(_ev_device(data))
+        return _with_legacy_keys(data)
+
+    async def _async_query_ev(
+        self, with_dispatches: bool, variables: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Run the EV query, dropping ocppConnection for good once E.ON removes it."""
+        if self._ocpp_supported:
+            query = QUERY_EV_DATA_WITH_DISPATCHES if with_dispatches else QUERY_EV_DATA
+            try:
+                return await self.async_graphql_query(query, variables)
+            except UpdateFailed as err:
+                if "ocppConnection" not in str(err):
+                    raise
+                self._ocpp_supported = False
+                _LOGGER.warning(
+                    "E.ON Next no longer answers ocppConnection (%s); "
+                    "Charger Online will stay unknown",
+                    err,
+                )
+        query = (
+            QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP if with_dispatches else QUERY_EV_DATA_NO_OCPP
         )
+        return await self.async_graphql_query(query, variables)
 
-        # Cache the device ID in the config entry on first successful fetch
-        flex_device = data.get("registeredKrakenflexDevice")
-        if flex_device and not self.device_id:
-            self.device_id = flex_device.get("krakenflexDeviceId")
-            self.hass.config_entries.async_update_entry(
-                self._entry,
-                data={**self._entry.data, CONF_DEVICE_ID: self.device_id},
-            )
+    def _sync_device_info(self, ev: dict[str, Any]) -> None:
+        """Keep the device's make and model in step with the car E.ON is linked to.
 
-        return data
+        Entities only pass DeviceInfo when they are first added, so without this
+        the device would keep showing the previous car after a switch until
+        Home Assistant restarts. The name is left alone: entity names hang off it.
+        """
+        if not ev:
+            return
+        registry = dr.async_get(self.hass)
+        # Looked up through the entry's own devices: async_get_device by
+        # identifiers is deprecated, and its replacements need a newer HA
+        # than this integration supports
+        identifier = (DOMAIN, self.account_number)
+        device = next(
+            (
+                d
+                for d in dr.async_entries_for_config_entry(registry, self._entry.entry_id)
+                if identifier in d.identifiers
+            ),
+            None,
+        )
+        if device is None:
+            return
+        manufacturer = ev.get("make") or "E.ON Next"
+        model = ev.get("model")
+        if (device.manufacturer, device.model) != (manufacturer, model):
+            registry.async_update_device(device.id, manufacturer=manufacturer, model=model)
+
+    def _remember_device_id(self, device_id: str) -> None:
+        """Store the EV's device ID (first sight, or a different car was linked)."""
+        self.device_id = device_id
+        self.hass.config_entries.async_update_entry(
+            self._entry,
+            data={**self._entry.data, CONF_DEVICE_ID: device_id},
+        )
 
     # ── Token management ───────────────────────────────────────────────────────
 
@@ -322,3 +401,83 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(f"GraphQL errors: {'; '.join(msgs)}")
 
         return result.get("data", {})
+
+
+# ── Response shaping ────────────────────────────────────────────────────────
+
+
+def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
+    """The first ELECTRIC_VEHICLES entry in data["devices"], or {}."""
+    return next(
+        (
+            d
+            for d in ((data or {}).get("devices") or [])
+            if d.get("deviceType") == "ELECTRIC_VEHICLES"
+        ),
+        {},
+    )
+
+
+def _soc(value: Any) -> int | None:
+    """A Decimal percentage from Kraken ("100.00") as a whole number."""
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """Add the shapes the deprecated queries returned, built from the new ones.
+
+    The entities read "registeredKrakenflexDevice", "vehicleChargingPreferences"
+    and "plannedDispatches". Building those here from `devices` and
+    `flexPlannedDispatches` keeps every entity's state and attributes exactly as
+    they were, so nothing changes for users or their automations.
+    """
+    ev = _ev_device(data)
+    status = ev.get("status") or {}
+    flex = None
+    if ev:
+        flex = {
+            "krakenflexDeviceId": ev.get("id"),
+            "vehicleBatterySizeInKwh": ev.get("vehicleBatterySize"),
+            "chargePointPowerInKw": ev.get("chargePointPowerOutput"),
+            # plannedDispatches-era status was "Live"; devices reports "LIVE"
+            "status": (status.get("current") or "").title() or None,
+        }
+
+    by_day = {
+        s.get("dayOfWeek"): s
+        for s in ((ev.get("preferences") or {}).get("schedules") or [])
+        if s.get("dayOfWeek")
+    }
+    weekday = next((by_day[d] for d in WEEKDAYS if d in by_day), None)
+    weekend = next((by_day[d] for d in WEEKEND if d in by_day), None)
+    prefs = None
+    if weekday or weekend:
+        prefs = {
+            "weekdayTargetTime": ((weekday or {}).get("time") or "")[:5] or None,
+            "weekdayTargetSoc": _soc((weekday or {}).get("max")),
+            "weekendTargetTime": ((weekend or {}).get("time") or "")[:5] or None,
+            "weekendTargetSoc": _soc((weekend or {}).get("max")),
+        }
+
+    dispatches = [
+        {
+            "start": d.get("start"),
+            "end": d.get("end"),
+            "delta": d.get("energyAddedKwh"),
+            "meta": {
+                "source": DISPATCH_TYPE_SOURCES.get(d.get("type"), (d.get("type") or "").lower() or None),
+                "location": None,
+            },
+        }
+        for d in (data.get("flexPlannedDispatches") or [])
+    ]
+
+    return {
+        **data,
+        "registeredKrakenflexDevice": flex,
+        "vehicleChargingPreferences": prefs,
+        "plannedDispatches": dispatches,
+    }
