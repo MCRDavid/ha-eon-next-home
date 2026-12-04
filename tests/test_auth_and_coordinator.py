@@ -1415,3 +1415,65 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     assert f"{DOMAIN}_consumption_import" in [c.args[3] for c in background.call_args_list if len(c.args) > 3]
     assert integration._noop in [cb for cb, _ in data.consumption._listeners.values()]
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("error", "strict", "expected"),
+    [
+        # no "expired" in the message: never a token expiry, strict or not
+        ({"message": "Bad token", "extensions": {"errorCode": "KT-CT-1124"}}, True, False),
+        ({"message": "Bad token"}, False, False),
+        ({}, False, False),
+        ({"message": None}, True, False),
+        # lenient (queries): any "expired" message counts
+        ({"message": "The boost window has EXPIRED."}, False, True),
+        # strict (mutations): needs the token code, or "jwt" / "token" in the message
+        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-1124"}}, True, True),
+        ({"message": "JWT expired"}, True, True),
+        ({"message": "Token expired"}, True, True),
+        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}}, True, False),
+        ({"message": "Offer expired", "extensions": None}, True, False),
+        ({"message": "Offer expired"}, True, False),
+    ],
+)
+def test_is_token_expiry(error, strict, expected) -> None:
+    assert coord_mod._is_token_expiry(error, strict=strict) is expected
+
+
+def test_a_malformed_validation_error_does_not_hide_the_ones_after_it() -> None:
+    error = {"message": "Bad.", "extensions": {"validationErrors": [
+        "not a dict", {"inputPath": ["x"]}, {"message": "Second.", "path": ["input", "time"]},
+    ]}}
+    assert coord_mod._describe_graphql_error(error) == "Bad. (input.time: Second.)"
+
+
+@pytest.mark.parametrize("path", ["input.time", ("input", "time"), None, []])
+def test_a_validation_path_that_is_not_a_non_empty_list_is_left_out(path) -> None:
+    error = {"message": "Bad.", "extensions": {"validationErrors": [{"message": "Why.", "inputPath": path}]}}
+    assert coord_mod._describe_graphql_error(error) == "Bad. (Why.)"
+
+
+def test_legacy_keys_leave_unknown_values_as_none() -> None:
+    ev = {
+        "deviceType": "ELECTRIC_VEHICLES",
+        "preferences": {"schedules": [{"dayOfWeek": "SATURDAY", "max": 80}]},
+    }
+    legacy = coord_mod._with_legacy_keys({"devices": [ev], "flexPlannedDispatches": [{"start": "s"}]})
+    assert legacy["registeredKrakenflexDevice"]["status"] is None
+    assert legacy["vehicleChargingPreferences"] == {
+        "weekdayTargetTime": None,
+        "weekdayTargetSoc": None,
+        "weekendTargetTime": None,
+        "weekendTargetSoc": 80,
+    }
+    assert legacy["plannedDispatches"][0]["meta"]["source"] is None
+
+
+def test_legacy_preferences_exist_when_only_the_weekday_schedule_is_set() -> None:
+    ev = {
+        "deviceType": "ELECTRIC_VEHICLES",
+        "preferences": {"schedules": [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": 90}]},
+    }
+    prefs = coord_mod._with_legacy_keys({"devices": [ev]})["vehicleChargingPreferences"]
+    assert (prefs["weekdayTargetTime"], prefs["weekendTargetTime"]) == ("07:00", None)
+    assert coord_mod._with_legacy_keys({"devices": [{"deviceType": "ELECTRIC_VEHICLES"}]})["vehicleChargingPreferences"] is None
