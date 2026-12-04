@@ -92,7 +92,7 @@ def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     one request. A mutation is only sent again when the error is clearly about
     the token, so an unrelated "...expired" error can't apply a change twice.
     """
-    message = (error.get("message") or "").lower()
+    message = (error.get("message") or "").lower()  # pragma: no mutate: any non-empty default lacks "expired"
     if "expired" not in message:
         return False
     if not strict:
@@ -396,7 +396,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Shared by the EV and energy coordinators. Raises UpdateFailed on API or
         connection errors and ConfigEntryAuthFailed if the API key is rejected.
         """
-        return await self._async_graphql(query, variables or {}, mutation=False)
+        return await self._async_graphql(query, variables or {}, mutation=False)  # pragma: no mutate: None is falsy like False
 
     async def _async_graphql(
         self, query: str, variables: dict[str, Any], *, mutation: bool
@@ -406,7 +406,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if remaining > 0:
             raise UpdateFailed(
                 "E.ON Next's CDN is blocking requests; not trying again for "
-                f"{int(remaining // 60) + 1} min"
+                f"{int(remaining // 60) + 1} min"  # pragma: no mutate: int(x / 60) == int(x // 60) for x > 0
             )
 
         try:
@@ -432,7 +432,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             raise UpdateFailed(f"E.ON Next API error {err.status}: {err.message}") from err
 
-        self._blocked_until = 0.0
+        self._blocked_until = 0.0  # pragma: no mutate: the setter treats None like 0.0
         return data
 
     async def _graphql_query(
@@ -569,7 +569,7 @@ def vehicle_link_problem(ev: dict[str, Any]) -> str | None:
     if not ev:
         return None
     messages = [a.get("message") for a in (ev.get("alerts") or []) if a and a.get("message")]
-    state = ((ev.get("status") or {}).get("currentState") or "").upper()
+    state = ((ev.get("status") or {}).get("currentState") or "").upper()  # pragma: no mutate: any non-empty default is not a broken state
     if state in VEHICLE_LINK_BROKEN_STATES:
         reason = "E.ON has lost the connection to the vehicle" if state == "LOST_CONNECTION" else (
             "E.ON's authorisation with the car maker failed"
