@@ -18,7 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextTariffEntity
 
@@ -90,6 +90,7 @@ async def async_setup_entry(
         for description in BINARY_SENSOR_DESCRIPTIONS
     ]
     entities.append(EonNextSlotActiveBinarySensor(data.ev))
+    entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.is_time_of_use:
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
@@ -123,6 +124,50 @@ class EonNextEVBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySenso
             return self.entity_description.value_fn(self.coordinator.data)
         except (KeyError, TypeError):
             return None
+
+
+class EonNextVehicleLinkProblemBinarySensor(
+    CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity
+):
+    """On when E.ON reports a problem with its link to the car (alerts, lost
+    connection or failed authorisation), so a broken link shows up before a
+    night with no charging."""
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_name = "Vehicle Link Problem"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: EonNextEVCoordinator) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.account_number}_vehicle_link_problem"
+        self._attr_device_info = coordinator.device_info
+
+    def _ev(self) -> dict[str, Any]:
+        return _ev_device(self.coordinator.data)
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True if E.ON reports a problem with the vehicle link."""
+        ev = self._ev()
+        if not ev:
+            return None
+        return vehicle_link_problem(ev) is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """E.ON's alert messages and whether the car can be re-authorised."""
+        ev = self._ev()
+        return {
+            "details": vehicle_link_problem(ev),
+            "alerts": [
+                {"message": a.get("message"), "published_at": a.get("publishedAt")}
+                for a in (ev.get("alerts") or [])
+                if a
+            ],
+            "reauthentication_supported": (ev.get("reAuthenticationState") or {}).get("isEligible"),
+        }
 
 
 class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
