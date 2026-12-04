@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import logging
 
+import aiohttp
+
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -103,22 +106,27 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
         self.async_write_ha_state()
         await self._send("CANCEL")
 
+    def _rollback(self) -> None:
+        """Drop the optimistic state so the switch shows E.ON's view again."""
+        self._optimistic_on = None
+        self.async_write_ha_state()
+
     async def _send(self, action: str) -> None:
+        # Raise rather than log, so the UI and any automation calling the
+        # service see that E.ON didn't take the change
+        verb = "start" if action == "BOOST" else "cancel"
         device_id = self.coordinator.device_id
         if not device_id:
-            _LOGGER.error("Cannot update boost charge: device ID not yet available")
-            self._optimistic_on = None
-            self.async_write_ha_state()
-            return
+            self._rollback()
+            raise HomeAssistantError(
+                f"Can't {verb} the boost charge: the EV's device ID isn't known yet"
+            )
         try:
             await self.coordinator.async_graphql_mutation(
                 MUTATION_BOOST_CHARGE,
                 {"deviceId": device_id, "action": action},
             )
-        except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.error("Failed to set boost charge to %s: %s", action, err)
-            # Roll back optimistic state on failure
-            self._optimistic_on = None
-            self.async_write_ha_state()
-            return
+        except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+            self._rollback()
+            raise HomeAssistantError(f"Couldn't {verb} the boost charge: {err}") from err
         await self.coordinator.async_request_refresh()
