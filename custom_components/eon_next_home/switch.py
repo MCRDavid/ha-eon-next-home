@@ -77,7 +77,7 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
 
         dispatches = self.coordinator.data.get("plannedDispatches") or []
         return any(
-            (d.get("meta") or {}).get("source", "").lower() in self.BOOST_SOURCES
+            ((d.get("meta") or {}).get("source") or "").lower() in self.BOOST_SOURCES
             for d in dispatches
         )
 
