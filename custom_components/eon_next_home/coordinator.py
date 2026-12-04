@@ -135,9 +135,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Write the ready-by time and target SoC via setDevicePreferences.
 
         departure_time must be in "HH:MM" format; target_soc is a whole percentage.
-        Kraken keeps one schedule per day. The weekday entities set Monday to
-        Friday; Saturday and Sunday are passed through unchanged (the E.ON Next app
-        has no UI for them), falling back to the new values if there are none yet.
+        Kraken keeps one schedule per day but rejects a write whose days differ
+        ("Serializer validation error"), and the E.ON Next app and E.ON's own
+        updates (e.g. copying the car's charge limit) always set every day the
+        same. So the new values go to all seven days.
         """
         device_id = self.ev_device_id or self.device_id
         if not device_id:
@@ -145,21 +146,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Can't set charging preferences: the EV's device ID isn't known yet"
             )
 
-        current = {
-            s.get("dayOfWeek"): s
-            for s in ((_ev_device(self.data).get("preferences") or {}).get("schedules") or [])
-            if s.get("dayOfWeek")
-        }
-        schedules = []
-        for day in (*WEEKDAYS, *WEEKEND):
-            existing = current.get(day) if day in WEEKEND else None
-            existing_soc = _soc((existing or {}).get("max"))
-            if existing and existing.get("time") and existing_soc is not None:
-                schedules.append(
-                    {"dayOfWeek": day, "time": existing["time"][:5], "max": existing_soc}
-                )
-            else:
-                schedules.append({"dayOfWeek": day, "time": departure_time[:5], "max": target_soc})
+        schedules = [
+            {"dayOfWeek": day, "time": departure_time[:5], "max": target_soc}
+            for day in (*WEEKDAYS, *WEEKEND)
+        ]
 
         await self.async_graphql_mutation(
             MUTATION_SET_DEVICE_PREFS,

@@ -227,9 +227,8 @@ MEASUREMENT_FILTERS = {
 }
 
 # Writes the EV's charging preferences (replaces setVehicleChargePreferences, whose
-# removal date has passed). Takes one schedule per day of the week; the weekend
-# ones aren't in the E.ON Next app, so the coordinator passes them through as they
-# are to avoid unintended changes.
+# removal date has passed). Takes one schedule per day of the week, and Kraken
+# rejects a write whose days differ, so every day gets the same values.
 MUTATION_SET_DEVICE_PREFS = """
 mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
   setDevicePreferences(input: $input) {

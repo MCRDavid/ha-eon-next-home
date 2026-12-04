@@ -849,7 +849,9 @@ def _days(weekday=("04:00:00", "100.0"), weekend=("08:45:00", "60.0")):
     return out
 
 
-async def test_set_preferences_sets_weekdays_and_keeps_the_weekend(make_coord) -> None:
+async def test_set_preferences_sets_every_day_the_same(make_coord) -> None:
+    # Kraken rejects a write whose days differ ("Serializer validation error"),
+    # so a weekend that differs today is overwritten rather than passed through
     coord = make_coord()
     coord.data = {"devices": [_ev(schedules=_days())]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
@@ -865,28 +867,22 @@ async def test_set_preferences_sets_weekdays_and_keeps_the_weekend(make_coord) -
         {"dayOfWeek": "WEDNESDAY", "time": "06:15", "max": 80},
         {"dayOfWeek": "THURSDAY", "time": "06:15", "max": 80},
         {"dayOfWeek": "FRIDAY", "time": "06:15", "max": 80},
-        {"dayOfWeek": "SATURDAY", "time": "08:45", "max": 60},
-        {"dayOfWeek": "SUNDAY", "time": "08:45", "max": 60},
+        {"dayOfWeek": "SATURDAY", "time": "06:15", "max": 80},
+        {"dayOfWeek": "SUNDAY", "time": "06:15", "max": 80},
     ]
 
 
-@pytest.mark.parametrize(
-    "schedules",
-    [
-        None,
-        [],
-        [{"dayOfWeek": "SATURDAY", "time": None, "max": "60"}, {"dayOfWeek": "SUNDAY", "time": "08:00:00", "max": None}],
-    ],
-)
-async def test_set_preferences_weekend_falls_back_to_the_new_values(make_coord, schedules) -> None:
+@pytest.mark.parametrize("schedules", [None, [], _days(weekend=("09:00:00", None))])
+async def test_set_preferences_does_not_depend_on_the_stored_schedules(make_coord, schedules) -> None:
     coord = make_coord()
     coord.data = {"devices": [_ev(schedules=schedules)]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
         await coord.async_set_preferences("07:00", 90)
     sent = mutate.await_args.args[1]["input"]["schedules"]
-    assert {s["dayOfWeek"]: (s["time"], s["max"]) for s in sent}["SATURDAY"] == ("07:00", 90)
-    assert {s["dayOfWeek"]: (s["time"], s["max"]) for s in sent}["SUNDAY"] == ("07:00", 90)
-    assert len(sent) == 7
+    assert [s["dayOfWeek"] for s in sent] == [
+        "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY",
+    ]
+    assert {(s["time"], s["max"]) for s in sent} == {("07:00", 90)}
 
 
 async def test_set_preferences_uses_the_stored_id_before_any_data_arrives(make_coord) -> None:
@@ -1035,18 +1031,6 @@ async def test_update_leaves_the_entry_alone_when_the_car_is_unchanged(make_coor
         await coord._async_update_data()
     q.assert_awaited_once()
     assert dict(coord._entry.data) == before
-
-
-async def test_set_preferences_ignores_an_unreadable_weekend_target(make_coord) -> None:
-    coord = make_coord()
-    sched = _days()
-    sched[5]["max"] = "not a number"
-    coord.data = {"devices": [_ev(schedules=sched)]}
-    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
-        await coord.async_set_preferences("07:00", 90)
-    sent = {s["dayOfWeek"]: (s["time"], s["max"]) for s in mutate.await_args.args[1]["input"]["schedules"]}
-    assert sent["SATURDAY"] == ("07:00", 90)  # never sends max: null
-    assert sent["SUNDAY"] == ("08:45", 60)
 
 
 async def test_drops_ocpp_connection_once_e_on_removes_it(make_coord, caplog) -> None:
