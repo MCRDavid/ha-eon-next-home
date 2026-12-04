@@ -179,7 +179,7 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
 
     _attr_attribution = ATTRIBUTION
     _attr_has_entity_name = True
-    _attr_icon = "mdi:flash-clock"
+    _attr_icon = "mdi:battery-clock"
     _attr_name = "Smart Charge Slot Active"
 
     def __init__(self, coordinator: EonNextEVCoordinator) -> None:
