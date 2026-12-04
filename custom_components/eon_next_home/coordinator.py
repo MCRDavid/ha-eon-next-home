@@ -32,11 +32,15 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
+    DEFAULT_READY_BY,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_TARGET_SOC,
     DISPATCH_TYPE_SOURCES,
     DOMAIN,
+    EVENT_PREFERENCES_CHANGED,
     ISSUE_VEHICLE_LINK,
     MUTATION_SET_DEVICE_PREFS,
+    QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
     QUERY_EV_DATA,
     QUERY_EV_DATA_NO_OCPP,
@@ -57,6 +61,10 @@ EDGE_BLOCK_BACKOFF = 3600  # seconds
 # here, not on the coordinator, because a failed setup is retried with a new
 # coordinator and would otherwise forget it and hit the CDN again at once.
 _EDGE_BLOCK_KEY = f"{DOMAIN}_edge_block_until"
+
+# E.ON has always shown a write by the first read-back; wait this long before
+# the one second look, in case its servers are briefly behind
+CONFIRM_RETRY_DELAY = 3  # seconds
 
 
 # Kraken's error code for an expired token
@@ -128,6 +136,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._token_lock = asyncio.Lock()
         # False once E.ON's API has removed the deprecated ocppConnection field
         self._ocpp_supported = True
+        # The schedules this integration last wrote and E.ON confirmed, so a
+        # poll that sees them (before the confirmation is merged in) isn't
+        # reported as a change made outside Home Assistant
+        self._last_written: tuple[tuple[str, str | None, int | None], ...] | None = None  # pragma: no mutate: None and "" never equal a schedules tuple
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -208,6 +220,137 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             },
         )
 
+    async def async_set_charge_preferences(
+        self,
+        target_soc: int | None = None,
+        ready_by: str | None = None,
+        *,
+        announce: bool = True,
+    ) -> dict[str, Any]:
+        """Set the target charge and/or ready-by time, and confirm E.ON kept them.
+
+        E.ON always stores both values together, so a value that isn't given is
+        taken from what E.ON holds right now (read fresh, not from the last
+        poll, which could be minutes old and would undo a recent change). Once
+        written, the preferences are read back: E.ON can accept a change and
+        still not keep it. Raises HomeAssistantError if they don't match.
+        Returns what E.ON now holds (see describe_preferences).
+        """
+        if target_soc is None and ready_by is None:
+            raise HomeAssistantError("Give a target charge, a ready-by time or both")
+        if target_soc is None or ready_by is None:
+            current = describe_preferences(await self._async_read_schedules())
+            if target_soc is None:
+                target_soc = current["target_charge"] or DEFAULT_TARGET_SOC
+            if ready_by is None:
+                ready_by = current["ready_by"] or DEFAULT_READY_BY
+        target_soc = int(target_soc)
+        ready_by = ready_by[:5]
+
+        await self.async_set_preferences(ready_by, target_soc)
+        return await self._async_confirm_preferences(ready_by, target_soc, announce)
+
+    async def _async_read_schedules(self) -> list[dict[str, Any]]:
+        """The EV's schedules as E.ON holds them right now."""
+        data = await self.async_graphql_query(
+            QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
+        )
+        return ((_ev_device(data).get("preferences") or {}).get("schedules")) or []
+
+    async def _async_confirm_preferences(
+        self, ready_by: str, target_soc: int, announce: bool
+    ) -> dict[str, Any]:
+        """Read back what was just written; show it, announce it, or raise."""
+        expected = normalise_schedules(
+            [{"dayOfWeek": d, "time": ready_by, "max": target_soc} for d in (*WEEKDAYS, *WEEKEND)]
+        )
+        previous = _schedules_of(_ev_device(self.data))
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(CONFIRM_RETRY_DELAY)
+            data = await self.async_graphql_query(
+                QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
+            )
+            ev = _ev_device(data)
+            schedules = _schedules_of(ev)
+            if normalise_schedules(schedules) == expected:
+                break
+
+        # Whatever E.ON holds is what the entities should show, matched or not
+        self._show_schedules(ev.get("id"), schedules)
+        held = describe_preferences(schedules)
+        if normalise_schedules(schedules) != expected:
+            raise HomeAssistantError(
+                f"E.ON Next accepted {target_soc}% by {ready_by} but still shows "
+                f"{_describe_for_humans(held)}"
+            )
+        self._last_written = expected
+        if announce and normalise_schedules(previous) != expected:
+            self._fire_preferences_changed("home_assistant", previous, schedules, ev)
+        return held
+
+    def _show_schedules(self, device_id: str | None, schedules: list[dict[str, Any]]) -> None:
+        """Put freshly read schedules into the data the entities read."""
+        if not self.data:
+            return
+        devices = self.data.get("devices") or []
+        if not any(d.get("id") == device_id for d in devices):
+            return
+        updated = [
+            {**d, "preferences": {**(d.get("preferences") or {}), "schedules": schedules}}
+            if d.get("id") == device_id
+            else d
+            for d in devices
+        ]
+        self.async_set_updated_data(_with_legacy_keys({**self.data, "devices": updated}))
+
+    def _note_outside_change(
+        self, old: dict[str, Any] | None, new: dict[str, Any]
+    ) -> None:
+        """Fire preferences_changed when a poll shows E.ON's values changed.
+
+        Nothing is reported on the first poll, when the linked car changes, or
+        when the poll merely shows this integration's own last write.
+        """
+        old_ev, new_ev = _ev_device(old), _ev_device(new)
+        if old_ev.get("id") != new_ev.get("id"):
+            return
+        before, after = _schedules_of(old_ev), _schedules_of(new_ev)
+        normalised = normalise_schedules(after)
+        if not normalised or normalised == normalise_schedules(before):
+            return
+        if normalised == self._last_written:
+            return
+        _LOGGER.info(
+            "E.ON Next's charging preferences were changed outside Home Assistant: %s -> %s",
+            _describe_for_humans(describe_preferences(before)),
+            _describe_for_humans(describe_preferences(after)),
+        )
+        self._fire_preferences_changed("outside_home_assistant", before, after, new_ev)
+
+    def _fire_preferences_changed(
+        self,
+        changed_by: str,
+        before: list[dict[str, Any]],
+        after: list[dict[str, Any]],
+        ev: dict[str, Any],
+    ) -> None:
+        was, now = describe_preferences(before), describe_preferences(after)
+        self.hass.bus.async_fire(
+            EVENT_PREFERENCES_CHANGED,
+            {
+                "config_entry_id": self._entry.entry_id,
+                "device_id": ev.get("id"),
+                "vehicle": ev.get("name"),
+                "changed_by": changed_by,
+                "target_charge": now["target_charge"],
+                "ready_by": now["ready_by"],
+                "same_every_day": now["same_every_day"],
+                "previous_target_charge": was["target_charge"],
+                "previous_ready_by": was["ready_by"],
+            },
+        )
+
     async def async_graphql_mutation(
         self, mutation: str, variables: dict[str, Any]
     ) -> dict[str, Any]:
@@ -262,6 +405,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._sync_device_info(_ev_device(data))
         self._update_vehicle_link_issue(data)
+        self._note_outside_change(self.data, data)
         return _with_legacy_keys(data)
 
     async def _async_query_ev(
@@ -488,6 +632,56 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
         ),
         {},
     )
+
+
+def _schedules_of(ev: dict[str, Any]) -> list[dict[str, Any]]:
+    """A device's charging schedules, or []."""
+    return ((ev or {}).get("preferences") or {}).get("schedules") or []
+
+
+_DAY_ORDER = {day: i for i, day in enumerate((*WEEKDAYS, *WEEKEND))}
+
+
+def normalise_schedules(
+    schedules: list[dict[str, Any]] | None,
+) -> tuple[tuple[str, str | None, int | None], ...]:
+    """Schedules as comparable (day, "HH:MM", whole %) rows, Monday first.
+
+    E.ON answers "04:00:00" and 100.0 for a write of "04:00" and 100, so both
+    sides are reduced to the same form before they're compared.
+    """
+    rows = [
+        (s["dayOfWeek"], (s.get("time") or "")[:5] or None, _soc(s.get("max")))
+        for s in (schedules or [])
+        if s and s.get("dayOfWeek") in _DAY_ORDER
+    ]
+    return tuple(sorted(rows, key=lambda row: _DAY_ORDER[row[0]]))
+
+
+def describe_preferences(schedules: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The target charge and ready-by time E.ON holds, as the entities show them.
+
+    Like the entities, the values come from the first day of the week E.ON
+    lists (Monday). same_every_day is False if any day differs (only possible
+    if something other than this integration set them).
+    """
+    rows = normalise_schedules(schedules)
+    first = rows[0] if rows else (None, None, None)
+    return {
+        "target_charge": first[2],
+        "ready_by": first[1],
+        "same_every_day": len(rows) == 7 and len({row[1:] for row in rows}) == 1,
+    }
+
+
+def _describe_for_humans(prefs: dict[str, Any]) -> str:
+    """'80% by 08:00' (with a note if the days differ)."""
+    target, ready_by = prefs["target_charge"], prefs["ready_by"]
+    if target is None and ready_by is None:
+        return "no charging preferences"
+    charge = "an unknown charge" if target is None else f"{target}%"
+    text = f"{charge} by {ready_by or 'an unknown time'}"
+    return text if prefs["same_every_day"] else f"{text} (not the same every day)"
 
 
 def _soc(value: Any) -> int | None:
