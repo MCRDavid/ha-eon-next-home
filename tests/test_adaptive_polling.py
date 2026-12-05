@@ -12,10 +12,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.util import dt as dt_util
-
-from custom_components.eon_next_home.const import CONF_ADAPTIVE_POLLING, CONF_SCAN_INTERVAL
-
 from test_auth_and_coordinator import _ev, make_coord  # noqa: F401
+
+from custom_components.eon_next_home.const import (
+    CONF_ADAPTIVE_POLLING,
+    CONF_SCAN_INTERVAL,
+)
 
 START = datetime(2026, 12, 4, 18, 0, tzinfo=dt_util.UTC)
 SLOT = {"start": "2026-12-05T01:30:00+00:00", "end": "2026-12-05T04:00:00+00:00", "type": "SMART", "energyAddedKwh": "-14.8"}

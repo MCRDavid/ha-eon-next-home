@@ -28,8 +28,8 @@ from .auth import (
 )
 from .const import (
     ADAPTIVE_BUSY_MINUTES,
-    CONF_ADAPTIVE_POLLING,
     CONF_ACCOUNT_NUMBER,
+    CONF_ADAPTIVE_POLLING,
     CONF_DEVICE_ID,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
