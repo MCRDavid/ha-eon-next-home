@@ -121,19 +121,17 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 ### Getting your API key
 
-In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key. E.ON Next's website doesn't display it, so this repo includes a small script that reads it, or creates one, using your signed-in browser session:
+In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key. E.ON Next's website doesn't display it, but you can copy it in one step from a desktop browser:
 
-1. Sign in at [eonnext.com](https://www.eonnext.com) and open your browser's developer tools (F12) on the **Network** tab
-2. Click around your account until a request to `api.eonnext-kraken.energy/v1/graphql/` appears, and copy the value of its **Authorization** request header (it's valid for about an hour)
-3. Run the script and paste the header when asked:
+1. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard)
+2. Open the browser console (F12, then the **Console** tab). Chrome may ask you to type `allow pasting` first
+3. Paste the contents of [`scripts/get_api_key.js`](scripts/get_api_key.js) and press Enter
+4. A box shows your `sk_live_…` key (it's also copied to the clipboard). If the account has no key yet, it offers to create one
+5. Paste the key into Home Assistant
 
-   ```bash
-   python scripts/get_api_key.py
-   ```
+The snippet only talks to E.ON Next's own API, using the sign-in your browser already has. It's short, so please read it before pasting, as you should with anything you paste into a browser console.
 
-4. Copy the `sk_live_…` key it prints into Home Assistant
-
-An account has **one** live API key. If you already use one elsewhere (e.g. Predbat or EnergyDock), use that same key. Creating a new one stops the old key working everywhere.
+An account has **one** live API key. If you already use one elsewhere (e.g. Predbat or EnergyDock), use that same key. Creating a new one stops the old key working everywhere. To deliberately replace your key, use the Python script instead: copy the **Authorization** request header of any `api.eonnext-kraken.energy` request from the browser's **Network** tab, then run `python scripts/get_api_key.py --regenerate` and paste it when asked.
 
 ### Upgrading from 1.1.4 or earlier
 
