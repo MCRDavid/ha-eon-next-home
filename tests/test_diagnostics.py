@@ -18,7 +18,9 @@ from custom_components.eon_next_home.const import (
     CONF_TOKEN_EXPIRY,
     DOMAIN,
 )
-from custom_components.eon_next_home.diagnostics import async_get_config_entry_diagnostics
+from custom_components.eon_next_home.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
 from custom_components.eon_next_home.energy import EonNextData, FuelTariff, RateWindow
 
 R = "**REDACTED**"

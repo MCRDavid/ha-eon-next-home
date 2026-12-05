@@ -9,7 +9,10 @@ from __future__ import annotations
 import pytest
 
 from custom_components.eon_next_home.binary_sensor import _smart_control_ready
-from custom_components.eon_next_home.const import QUERY_EV_DATA, SMART_CONTROL_READY_STATES
+from custom_components.eon_next_home.const import (
+    QUERY_EV_DATA,
+    SMART_CONTROL_READY_STATES,
+)
 from custom_components.eon_next_home.sensor import _device_state, _device_state_attrs
 
 
@@ -65,11 +68,11 @@ def test_ready_reads_the_ev_not_the_first_device() -> None:
 
 
 def test_ready_states_are_the_three_controllable_ones() -> None:
-    assert SMART_CONTROL_READY_STATES == {
+    assert {
         "SMART_CONTROL_CAPABLE",
         "SMART_CONTROL_IN_PROGRESS",
         "BOOSTING",
-    }
+    } == SMART_CONTROL_READY_STATES
 
 
 def test_state_sensor_lowercases_the_kraken_state() -> None:

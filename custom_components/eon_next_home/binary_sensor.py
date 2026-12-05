@@ -255,7 +255,7 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
 
 
 class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
-    """On while the electricity rate is the tariff's cheapest (e.g. Next Drive 00:00–06:00)."""
+    """On while the electricity rate is the tariff's cheapest (e.g. Next Drive 00:00-06:00)."""
 
     _attr_icon = "mdi:clock-time-twelve-outline"
 

@@ -11,7 +11,6 @@ set_charge_preferences and replan actions go through the same path.
 from __future__ import annotations
 
 import asyncio
-
 import logging
 from datetime import time as dt_time
 from types import SimpleNamespace
@@ -22,6 +21,7 @@ import voluptuous as vol
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import async_capture_events
+from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
 import custom_components.eon_next_home as integration
 from custom_components.eon_next_home import coordinator as coord_mod
@@ -40,8 +40,6 @@ from custom_components.eon_next_home.coordinator import (
 )
 from custom_components.eon_next_home.number import EonNextEVSocNumber
 from custom_components.eon_next_home.time import EonNextEVReadyByTime
-
-from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 SLEEP = "custom_components.eon_next_home.coordinator.asyncio.sleep"
@@ -484,6 +482,9 @@ async def test_a_poll_overlapping_a_write_keeps_what_is_shown(hass, make_coord, 
         data = await coord._async_update_data()
     assert data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
     assert data["devices"][0]["status"]["currentState"] == "SMART_CONTROL_CAPABLE"
+    await hass.async_block_till_done()
+    assert events == []
+
 
 async def test_a_poll_overlapping_a_write_for_another_car_shows_that_car(hass, make_coord) -> None:
     coord = _coord_with(make_coord, _week())
