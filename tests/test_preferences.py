@@ -11,7 +11,6 @@ set_charge_preferences and replan actions go through the same path.
 from __future__ import annotations
 
 import asyncio
-
 import logging
 from datetime import time as dt_time
 from types import SimpleNamespace
@@ -483,6 +482,9 @@ async def test_a_poll_overlapping_a_write_keeps_what_is_shown(hass, make_coord, 
         data = await coord._async_update_data()
     assert data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
     assert data["devices"][0]["status"]["currentState"] == "SMART_CONTROL_CAPABLE"
+    await hass.async_block_till_done()
+    assert events == []
+
 
 async def test_a_poll_overlapping_a_write_for_another_car_shows_that_car(hass, make_coord) -> None:
     coord = _coord_with(make_coord, _week())
