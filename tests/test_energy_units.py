@@ -26,6 +26,8 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 from custom_components.eon_next_home import energy
 from custom_components.eon_next_home.const import (
     CONF_BACKFILL_PROGRESS,
+    CONF_INCLUDE_STANDING_CHARGE,
+    CONF_STATISTICS_STANDING_CHARGE,
     CONF_STATISTICS_VERSION,
     CONSUMPTION_RETRY_INTERVAL,
     CONSUMPTION_SCAN_INTERVAL,
@@ -72,8 +74,12 @@ def _reading(start: datetime, kwh: float = 1.0, cost: float | None = None) -> Re
     return Reading(start, start + timedelta(minutes=30), kwh, cost)
 
 
-def _node(start: datetime, value: float = 1.0, pence: float | None = 10.0) -> dict:
+def _node(
+    start: datetime, value: float = 1.0, pence: float | None = 10.0, standing: float | None = None
+) -> dict:
     stats = []
+    if standing is not None:
+        stats.append({"type": "STANDING_CHARGE_COST", "costInclTax": {"estimatedAmount": str(standing)}})
     if pence is not None:
         stats.append({"type": "CONSUMPTION_COST", "costInclTax": {"estimatedAmount": str(pence)}})
     return {
@@ -95,8 +101,10 @@ def _tariff_coordinator(hass: HomeAssistant, ev=None) -> EonNextTariffCoordinato
     return EonNextTariffCoordinator(hass, ev or _ev())
 
 
-def _entry(hass: HomeAssistant, **data) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=ACCOUNT, data={"account_number": ACCOUNT, **data})
+def _entry(hass: HomeAssistant, options: dict | None = None, **data) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=ACCOUNT, data={"account_number": ACCOUNT, **data}, options=options or {}
+    )
     entry.add_to_hass(hass)
     return entry
 
@@ -280,6 +288,20 @@ def test_parse_reading_cost_is_the_consumption_cost_in_pounds_or_none() -> None:
     assert _parse_reading({**_node(T0), "metaData": None}).cost is None
 
 
+def test_parse_reading_keeps_the_standing_charge_separately_in_pounds() -> None:
+    both = _parse_reading(_node(T0, pence=20, standing=1.19048))
+    assert both.cost == pytest.approx(0.2)
+    assert both.standing_charge == pytest.approx(0.0119048)
+    only_standing = _parse_reading(_node(T0, pence=None, standing=99))
+    assert only_standing.cost is None
+    assert only_standing.standing_charge == pytest.approx(0.99)
+    assert _parse_reading(_node(T0, pence=20)).standing_charge is None
+    no_amount = _node(T0, pence=None)
+    no_amount["metaData"]["statistics"].append({"type": "STANDING_CHARGE_COST", "costInclTax": None})
+    assert _parse_reading(no_amount).standing_charge is None
+    assert _parse_reading({**_node(T0), "metaData": None}).standing_charge is None
+
+
 # ── Tariff coordinator ─────────────────────────────────────────────────────────
 
 
@@ -326,6 +348,12 @@ async def test_consumption_coordinator_setup(hass: HomeAssistant) -> None:
     assert coord.name == f"{DOMAIN}_consumption"
     assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
     assert coord.account_number == ACCOUNT
+    assert coord.include_standing_charge is False
+
+
+async def test_consumption_coordinator_reads_the_standing_charge_option(hass: HomeAssistant) -> None:
+    entry = _entry(hass, options={CONF_INCLUDE_STANDING_CHARGE: True})
+    assert _consumption(hass, entry=entry).include_standing_charge is True
 
 
 async def test_fuels_are_those_with_a_tariff(hass: HomeAssistant) -> None:
@@ -349,6 +377,52 @@ async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(hass: H
     assert dict(entry.data) == before
 
 
+@pytest.mark.parametrize("included", [True, False])
+async def test_an_import_matching_the_standing_charge_option_is_not_redone(
+    hass: HomeAssistant, included
+) -> None:
+    entry = _entry(
+        hass,
+        options={CONF_INCLUDE_STANDING_CHARGE: included},
+        **{CONF_STATISTICS_VERSION: STATISTICS_VERSION, CONF_STATISTICS_STANDING_CHARGE: included},
+    )
+    coord = _consumption(hass, entry=entry)
+    coord._async_import_fuel = AsyncMock(return_value=T0)
+    before = dict(entry.data)
+
+    await coord._async_update_data()
+
+    coord._async_import_fuel.assert_awaited_once_with("electricity", False)
+    assert dict(entry.data) == before
+
+
+@pytest.mark.parametrize(
+    ("imported_with", "option", "expected"),
+    [
+        (None, True, True),  # imported before the option existed, now turned on
+        (False, True, True),
+        (True, False, False),
+        (True, None, False),  # turned on, then the option was removed
+    ],
+)
+async def test_changing_the_standing_charge_option_reimports_everything(
+    hass: HomeAssistant, imported_with, option, expected
+) -> None:
+    data = {CONF_STATISTICS_VERSION: STATISTICS_VERSION}
+    if imported_with is not None:
+        data[CONF_STATISTICS_STANDING_CHARGE] = imported_with
+    options = {} if option is None else {CONF_INCLUDE_STANDING_CHARGE: option}
+    entry = _entry(hass, options=options, **data)
+    coord = _consumption(hass, entry=entry)
+    coord._async_import_fuel = AsyncMock(return_value=T0)
+
+    await coord._async_update_data()
+
+    coord._async_import_fuel.assert_awaited_once_with("electricity", True)
+    assert entry.data[CONF_STATISTICS_STANDING_CHARGE] is expected
+    assert entry.data[CONF_STATISTICS_VERSION] == STATISTICS_VERSION
+
+
 @pytest.mark.parametrize("progress", [{"electricity": "2026-10-14T00:00:00+00:00"}, None])
 @pytest.mark.parametrize("old_version", [1, None])
 async def test_full_import_records_the_new_version_and_clears_progress(
@@ -367,6 +441,7 @@ async def test_full_import_records_the_new_version_and_clears_progress(
 
     coord._async_import_fuel.assert_awaited_once_with("electricity", True)
     assert entry.data[CONF_STATISTICS_VERSION] == STATISTICS_VERSION
+    assert entry.data[CONF_STATISTICS_STANDING_CHARGE] is False
     assert CONF_BACKFILL_PROGRESS not in entry.data
     assert entry.data["account_number"] == ACCOUNT
 
@@ -434,6 +509,38 @@ async def test_write_statistics_sums_hourly_and_rounds(hass: HomeAssistant, capl
         {"start": h1, "state": 0.0, "sum": 5.0247},  # no cost for this hour adds nothing
     ]
     assert sums == {"c": pytest.approx(10.3703701), "p": pytest.approx(5.0246912)}
+
+
+@pytest.mark.parametrize("included", [True, False])
+async def test_write_statistics_adds_the_standing_charge_only_when_asked(
+    hass: HomeAssistant, included
+) -> None:
+    entry = _entry(hass, options={CONF_INCLUDE_STANDING_CHARGE: included})
+    coord = _consumption(hass, entry=entry)
+    h0, h1 = datetime(2026, 10, 1, 0, tzinfo=UTC), datetime(2026, 10, 1, 1, tzinfo=UTC)
+    readings = [
+        Reading(h0, h0 + timedelta(minutes=30), 0.5, 0.1, 0.0119048),
+        Reading(h0 + timedelta(minutes=30), h1, 0.5, 0.1, 0.0119048),
+        Reading(h1, h1 + timedelta(minutes=30), 0.5, None, 0.0119048),  # standing charge but no cost
+        Reading(h1 + timedelta(minutes=30), h1 + timedelta(hours=1), 0.5, 0.1, None),
+    ]
+    sums = {"c": 0.0, "p": 1.0}
+
+    with patch.object(energy, "async_add_external_statistics") as add:
+        coord._write_statistics("electricity", readings, sums, "c", "p")
+
+    (kwh_call, cost_call) = add.call_args_list
+    assert [r["sum"] for r in kwh_call.args[2]] == [1.0, 2.0]  # energy is never affected
+    if included:
+        assert cost_call.args[2] == [
+            {"start": h0, "state": 0.2238, "sum": 1.2238},
+            {"start": h1, "state": 0.1119, "sum": 1.3357},
+        ]
+    else:
+        assert cost_call.args[2] == [
+            {"start": h0, "state": 0.2, "sum": 1.2},
+            {"start": h1, "state": 0.1, "sum": 1.3},
+        ]
 
 
 # ── _async_query_measurements ──────────────────────────────────────────────────

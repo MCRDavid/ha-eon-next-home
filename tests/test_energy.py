@@ -396,3 +396,47 @@ async def test_failed_reimport_resumes(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 26)
     cost = await _hourly(hass, statistic_id(ACCOUNT, "electricity", "cost"))
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_turning_on_the_standing_charge_reimports_costs_with_it(
+    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+) -> None:
+    """Saving the option reloads the entry, which rebuilds the cost history with the standing charge."""
+    freezer.move_to("2026-11-03T21:00:00+00:00")
+    fake = FakeKraken()
+    first_day = datetime(2026, 10, 7, tzinfo=UTC)
+    fake.readings["electricity"] = _half_hours(first_day, 48 * 26, 0.25, 24.355)
+    fake.readings["gas"] = _half_hours(first_day, 48 * 26, 0.5, 6.28005)
+    entry = await _setup(hass, fake)
+    await async_wait_recording_done(hass)
+    assert entry.data["statistics_standing_charge"] is False
+    elec_cost = statistic_id(ACCOUNT, "electricity", "cost")
+    without = (await _hourly(hass, elec_cost))[-1]["sum"]
+    assert without == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
+
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"scan_interval": 15, "include_standing_charge": True}
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+    await async_wait_recording_done(hass)
+
+    assert entry.options == {"scan_interval": 15, "include_standing_charge": True}
+    assert entry.data["statistics_standing_charge"] is True
+    standing = 48 * 26 * 0.0119048  # 57.143p a day for 26 days
+    cost = await _hourly(hass, elec_cost)
+    assert len(cost) == 24 * 26
+    assert cost[0]["state"] == pytest.approx(2 * (0.25 * 0.24355 + 0.0119048), abs=1e-4)
+    assert cost[-1]["sum"] == pytest.approx(without + standing, rel=1e-6)
+    gas = await _hourly(hass, statistic_id(ACCOUNT, "gas", "cost"))
+    assert gas[-1]["sum"] == pytest.approx(48 * 26 * (0.5 * 0.0628005 + 0.0119048), rel=1e-6)
+    # Consumption is untouched
+    elec = await _hourly(hass, statistic_id(ACCOUNT, "electricity", "consumption"))
+    assert elec[-1]["sum"] == pytest.approx(0.25 * 48 * 26)
+
+    await hass.config_entries.async_unload(entry.entry_id)

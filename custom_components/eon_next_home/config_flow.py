@@ -23,6 +23,7 @@ from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_toke
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
+    CONF_INCLUDE_STANDING_CHARGE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
@@ -216,6 +217,9 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
         current_interval = self.config_entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
         )
+        include_standing_charge = self.config_entry.options.get(
+            CONF_INCLUDE_STANDING_CHARGE, False
+        )
 
         return self.async_show_form(
             step_id="init",
@@ -225,6 +229,10 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL,
                         default=current_interval,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                    vol.Required(
+                        CONF_INCLUDE_STANDING_CHARGE,
+                        default=include_standing_charge,
+                    ): bool,
                 }
             ),
         )

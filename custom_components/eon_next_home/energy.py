@@ -35,6 +35,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BACKFILL_PROGRESS,
+    CONF_INCLUDE_STANDING_CHARGE,
+    CONF_STATISTICS_STANDING_CHARGE,
     CONF_STATISTICS_VERSION,
     CONSUMPTION_BACKFILL_DAYS,
     CONSUMPTION_OVERLAP_DAYS,
@@ -245,6 +247,20 @@ class Reading:
     end: datetime
     kwh: float
     cost: float | None  # GBP, VAT included, excluding standing charge
+    # GBP, VAT included: this half-hour's share of the daily standing charge
+    standing_charge: float | None = None
+
+
+def _statistic_cost(node: dict[str, Any], kind: str) -> float | None:
+    """Return the cost of type `kind` from a measurement's metadata, in GBP."""
+    return next(
+        (
+            float(s["costInclTax"]["estimatedAmount"]) / 100
+            for s in (node.get("metaData") or {}).get("statistics") or []
+            if s.get("type") == kind and s.get("costInclTax")
+        ),
+        None,
+    )
 
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
@@ -252,15 +268,13 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
     end = dt_util.parse_datetime(node.get("endAt") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     if not start or not end or node.get("value") is None:
         return None
-    cost = next(
-        (
-            float(s["costInclTax"]["estimatedAmount"]) / 100
-            for s in (node.get("metaData") or {}).get("statistics") or []
-            if s.get("type") == "CONSUMPTION_COST" and s.get("costInclTax")
-        ),
-        None,
+    return Reading(
+        dt_util.as_utc(start),
+        dt_util.as_utc(end),
+        float(node["value"]),
+        _statistic_cost(node, "CONSUMPTION_COST"),
+        _statistic_cost(node, "STANDING_CHARGE_COST"),
     )
-    return Reading(dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost)
 
 
 def _floor_hour(when: datetime) -> datetime:
@@ -302,6 +316,10 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         self._tariffs = tariffs
         self.account_number = ev.account_number
         self._import_lock = asyncio.Lock()
+        # Changing the option reloads the entry, so it can't change under an import
+        self.include_standing_charge: bool = entry.options.get(
+            CONF_INCLUDE_STANDING_CHARGE, False
+        )
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -316,8 +334,14 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
     async def _async_update_data(self) -> dict[str, datetime | None]:
         """Import any new readings for each fuel."""
         async with self._import_lock:
-            # Imports from an older version may have gaps, so start them again
-            full = self._entry.data.get(CONF_STATISTICS_VERSION, 1) < STATISTICS_VERSION
+            # Imports from an older version may have gaps, and costs imported
+            # with the other standing charge setting are wrong throughout, so
+            # start them again
+            full = (
+                self._entry.data.get(CONF_STATISTICS_VERSION, 1) < STATISTICS_VERSION
+                or self._entry.data.get(CONF_STATISTICS_STANDING_CHARGE, False)
+                != self.include_standing_charge
+            )
             latest: dict[str, datetime | None] = {}
             try:
                 for fuel in self.fuels:
@@ -330,7 +354,11 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
                 raise
             self.update_interval = timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
             if full:
-                data = {**self._entry.data, CONF_STATISTICS_VERSION: STATISTICS_VERSION}
+                data = {
+                    **self._entry.data,
+                    CONF_STATISTICS_VERSION: STATISTICS_VERSION,
+                    CONF_STATISTICS_STANDING_CHARGE: self.include_standing_charge,
+                }
                 data.pop(CONF_BACKFILL_PROGRESS, None)
                 self.hass.config_entries.async_update_entry(self._entry, data=data)
             return latest
@@ -424,6 +452,8 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             hourly_kwh[hour] += reading.kwh
             if reading.cost is not None:
                 hourly_cost[hour] += reading.cost
+            if self.include_standing_charge and reading.standing_charge is not None:
+                hourly_cost[hour] += reading.standing_charge
 
         kwh_rows: list[StatisticData] = []
         cost_rows: list[StatisticData] = []

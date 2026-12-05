@@ -35,7 +35,7 @@ To use it, go to **Settings → Dashboards → Energy**:
 1. Under **Electricity grid → Add consumption**, choose **E.ON Next Electricity Consumption**. Under cost, pick **Use an entity tracking the total costs** and choose **E.ON Next Electricity Cost**
 2. Under **Gas consumption**, choose **E.ON Next Gas Consumption** and **E.ON Next Gas Cost** the same way
 
-Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. They don't include the standing charge. Recent days will be empty until E.ON Next receives the readings.
+Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. By default they don't include the standing charge. To make the dashboard's cost match your bill, turn on **Include the standing charge in cost statistics** under **Configure** on the integration card: E.ON Next's share of the daily standing charge is then added to each half-hour that has a reading. Changing the setting re-imports the cost history once, which can take a few minutes. Recent days will be empty until E.ON Next receives the readings.
 
 ### 🔋 Sensors
 

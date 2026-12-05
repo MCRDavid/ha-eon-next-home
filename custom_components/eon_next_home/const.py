@@ -14,11 +14,18 @@ CONF_DEVICE_ID = "device_id"
 CONF_STATISTICS_VERSION = "statistics_version"
 # Per fuel, how far a full re-import has got, so a failed one resumes there
 CONF_BACKFILL_PROGRESS = "backfill_progress"
+# Whether the imported cost statistics include the standing charge, so a change
+# to the option below re-imports them
+CONF_STATISTICS_STANDING_CHARGE = "statistics_standing_charge"
 
 # Polling interval — configurable via the integration's options flow
 CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
 MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
+
+# Add the daily standing charge to the imported cost statistics, so the Energy
+# dashboard's cost matches the bill. Off by default.
+CONF_INCLUDE_STANDING_CHARGE = "include_standing_charge"
 
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password

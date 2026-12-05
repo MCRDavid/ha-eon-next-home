@@ -51,7 +51,11 @@
         "title": "E.ON Next Home Options",
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
-          "scan_interval": "Scan interval (minutes)"
+          "scan_interval": "Scan interval (minutes)",
+          "include_standing_charge": "Include the standing charge in cost statistics"
+        },
+        "data_description": {
+          "include_standing_charge": "Adds each day's standing charge to the imported electricity and gas cost, so the Energy dashboard matches your bill. Changing this re-imports your cost history, which can take a few minutes."
         }
       }
     }
