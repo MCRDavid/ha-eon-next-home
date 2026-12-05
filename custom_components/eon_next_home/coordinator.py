@@ -53,6 +53,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# What Kraken answers when the account has no EV or smart charger
+NO_DEVICE_ERROR = "Unable to find device for given account"
+
 # After the CDN keeps refusing requests, stop polling for this long so a block
 # can lapse instead of being fed
 EDGE_BLOCK_BACKOFF = 3600  # seconds
@@ -182,6 +185,11 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             model=ev_device.get("model"),
             configuration_url="https://home.eonnext.com",
         )
+
+    @property
+    def has_ev(self) -> bool:
+        """True when the account has an EV (the EV entities are only created then)."""
+        return bool(self.ev_device_id)
 
     @property
     def ev_device_id(self) -> str | None:
@@ -417,7 +425,18 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     raise
                 _LOGGER.debug("Combined EV query failed (%s); refetching devices", err)
         if data is None:
-            data = await self._async_query_ev(False, variables)
+            try:
+                data = await self._async_query_ev(False, variables)
+            except UpdateFailed as err:
+                # Accounts without an EV or smart charger (energy-only customers)
+                # make Kraken answer this way. That is a normal state, not a failure.
+                if NO_DEVICE_ERROR not in str(err):
+                    raise
+                _LOGGER.debug("No EV device on the account (%s)", err)
+                data = {"devices": []}
+                # A stored ID that has gone must not be used for writes. If a car
+                # is linked again, the next poll finds it and stores its ID.
+                self.device_id = None
 
         ev_id = _ev_device(data).get("id")
         if not ev_id:

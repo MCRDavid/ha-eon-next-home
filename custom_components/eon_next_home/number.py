@@ -25,7 +25,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV number entities."""
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([EonNextEVSocNumber(coordinator)])
+    if coordinator.has_ev:
+        async_add_entities([EonNextEVSocNumber(coordinator)])
 
 
 class EonNextEVSocNumber(CoordinatorEntity[EonNextEVCoordinator], NumberEntity):
