@@ -193,7 +193,7 @@ async def async_setup_entry(
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.off_peak_rate is not None:
-        # Only with a cheaper rate to fall back on, like Electricity Cheap Rate
+        # Only with a cheaper rate to fall back on, like Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
@@ -252,7 +252,7 @@ class EonNextRateSensor(EonNextTariffEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, fuel, "current_rate")
-        self._attr_name = f"{fuel.capitalize()} Current Rate"
+        self._attr_name = "Current Rate"
 
     @property
     def native_value(self) -> float | None:
@@ -298,7 +298,7 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, fuel, "standing_charge")
-        self._attr_name = f"{fuel.capitalize()} Standing Charge"
+        self._attr_name = "Standing Charge"
 
     @property
     def native_value(self) -> float | None:
@@ -319,9 +319,9 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
         """Initialise the sensor."""
         super().__init__(coordinator)
         self.fuel = fuel
-        self._attr_name = f"{fuel.capitalize()} Readings Up To"
+        self._attr_name = "Readings Up To"
         self._attr_unique_id = f"{coordinator.account_number}_{fuel}_readings_up_to"
-        self._attr_device_info = coordinator.device_info
+        self._attr_device_info = coordinator.meter_device_info(fuel)
         if fuel == "gas":
             self._attr_icon = "mdi:meter-gas"
 
@@ -430,7 +430,7 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "effective_rate")
-        self._attr_name = "Electricity Effective Rate"
+        self._attr_name = "Effective Rate"
 
     @property
     def native_value(self) -> float | None:

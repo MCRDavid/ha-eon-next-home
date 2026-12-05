@@ -339,7 +339,7 @@ class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, "electricity", "off_peak")
-        self._attr_name = "Electricity Off-Peak"
+        self._attr_name = "Off-Peak"
 
     @property
     def is_on(self) -> bool | None:
@@ -363,7 +363,7 @@ class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, ev, "cheap_rate")
-        self._attr_name = "Electricity Cheap Rate"
+        self._attr_name = "Cheap Rate"
 
     @property
     def is_on(self) -> bool | None:
