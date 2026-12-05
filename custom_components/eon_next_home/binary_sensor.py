@@ -10,16 +10,15 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
+from .const import ATTRIBUTION, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
-from .energy import EonNextData, EonNextTariffCoordinator
+from .energy import EonNextConfigEntry, EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextTariffEntity
 
 
@@ -80,11 +79,11 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[EonNextEVBinarySensorDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EonNextConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up E.ON Next EV and energy binary sensor entities."""
-    data: EonNextData = hass.data[DOMAIN][entry.entry_id]
+    data: EonNextData = entry.runtime_data
     entities: list[BinarySensorEntity] = [
         EonNextEVBinarySensor(data.ev, description)
         for description in BINARY_SENSOR_DESCRIPTIONS

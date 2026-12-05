@@ -65,13 +65,16 @@ CURRENCY = "GBP"
 
 @dataclass
 class EonNextData:
-    """Everything a config entry owns, stored in hass.data."""
+    """Everything a config entry owns, stored in entry.runtime_data."""
 
     ev: EonNextEVCoordinator
     tariffs: EonNextTariffCoordinator
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+
+
+type EonNextConfigEntry = ConfigEntry[EonNextData]
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────

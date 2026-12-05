@@ -1328,7 +1328,7 @@ async def test_unloading_the_entry_closes_its_session(
     await hass.async_block_till_done()
 
     assert session.closed
-    assert entry.entry_id not in hass.data[DOMAIN]
+    assert not hasattr(entry, "runtime_data")
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
@@ -1364,13 +1364,12 @@ async def test_a_failed_first_refresh_still_closes_the_session(
     await hass.config_entries.async_unload(entry.entry_id)  # cancels the pending retry
 
 
-async def test_a_failed_platform_unload_keeps_the_entry_data(hass) -> None:
+@pytest.mark.parametrize("result", [True, False])
+async def test_unload_returns_the_platform_unload_result(hass, result) -> None:
     entry = _integration_entry(hass)
-    hass.data[DOMAIN] = {entry.entry_id: "data"}
-    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)) as unload:
-        assert await integration.async_unload_entry(hass, entry) is False
+    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=result)) as unload:
+        assert await integration.async_unload_entry(hass, entry) is result
     unload.assert_awaited_once_with(entry, integration.PLATFORMS)
-    assert hass.data[DOMAIN] == {entry.entry_id: "data"}
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
@@ -1404,7 +1403,7 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     ) as background:
         assert await _set_up(hass, entry)
 
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     assert isinstance(data.ev, coord_mod.EonNextEVCoordinator)
     assert data.ev.hass is hass
     assert data.tariffs.account_number == ACCOUNT
@@ -1604,7 +1603,7 @@ async def test_setup_wires_up_the_charging_history_coordinator(
     with patch.object(ConfigEntry, "async_create_background_task", spy):
         assert await _set_up(hass, entry)
 
-    stored = hass.data[DOMAIN][entry.entry_id]
+    stored = entry.runtime_data
     assert isinstance(stored.history, EonNextChargingHistoryCoordinator)
     assert stored.history.hass is hass
     assert stored.history._ev is stored.ev
