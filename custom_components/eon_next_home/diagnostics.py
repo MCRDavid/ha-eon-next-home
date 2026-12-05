@@ -48,7 +48,7 @@ async def async_get_config_entry_diagnostics(
     secrets = sorted(
         {
             v
-            for k, v in {**entry.data}.items()
+            for k, v in entry.data.items()
             if k in TO_REDACT and isinstance(v, str) and v
         },
         key=len,
