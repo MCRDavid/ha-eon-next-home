@@ -1619,25 +1619,23 @@ async def test_a_mutation_stays_a_mutation_after_an_expiry_retry(make_coord) -> 
             await coord.async_graphql_mutation("m", {})
 
 
-class _KrakenWithEV(FakeKraken):
-    """FakeKraken for an account that has an EV."""
+class _KrakenEV(FakeKraken):
+    """FakeKraken for an account that may or may not have an EV linked."""
+
+    def __init__(self, ev_linked: bool = True) -> None:
+        super().__init__()
+        self.ev_linked = ev_linked
 
     async def query(self, _self, query, variables=None):
         if "GetEVData" in query:
+            if not self.ev_linked:
+                # Energy-only account: Kraken has no device to find
+                raise UpdateFailed("GraphQL errors: Unable to find device for given account.")
             return {"devices": [_ev()], "ocppConnection": None}
         if "GetDispatches" in query:
             return {"flexPlannedDispatches": []}
         if "ChargingHistory" in query:
             return {}
-        return await super().query(_self, query, variables)
-
-
-class _KrakenNoEV(FakeKraken):
-    """FakeKraken for an energy-only account: Kraken has no device to find."""
-
-    async def query(self, _self, query, variables=None):
-        if "GetEVData" in query:
-            raise UpdateFailed("GraphQL errors: Unable to find device for given account.")
         return await super().query(_self, query, variables)
 
 
@@ -1648,7 +1646,7 @@ async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
     from homeassistant.helpers import entity_registry as er
 
     entry = _integration_entry(hass)
-    assert await _set_up(hass, entry, _KrakenNoEV())
+    assert await _set_up(hass, entry, _KrakenEV(ev_linked=False))
 
     assert entry.state is ConfigEntryState.LOADED
     stored = hass.data[DOMAIN][entry.entry_id]
@@ -1667,7 +1665,7 @@ async def test_the_entry_reloads_when_an_ev_appears_on_an_energy_only_account(
     from homeassistant.helpers import entity_registry as er
 
     entry = _integration_entry(hass)
-    fake = _KrakenNoEV()
+    fake = _KrakenEV(ev_linked=False)
 
     async def query(self, q, v=None):
         return await fake.query(self, q, v)
@@ -1681,7 +1679,7 @@ async def test_the_entry_reloads_when_an_ev_appears_on_an_energy_only_account(
         assert hass.data[DOMAIN][entry.entry_id].ev.has_ev is False
 
         # A car gets linked: the next poll finds it and the entry reloads
-        fake.__class__ = _KrakenWithEV
+        fake.ev_linked = True
         await hass.data[DOMAIN][entry.entry_id].ev.async_refresh()
         await hass.async_block_till_done(wait_background_tasks=True)
 
@@ -1710,7 +1708,7 @@ async def test_setup_wires_up_the_charging_history_coordinator(
         return original(self, hass_, target, name, *args, **kwargs)
 
     with patch.object(ConfigEntry, "async_create_background_task", spy):
-        assert await _set_up(hass, entry, _KrakenWithEV())
+        assert await _set_up(hass, entry, _KrakenEV())
 
     stored = hass.data[DOMAIN][entry.entry_id]
     assert isinstance(stored.history, EonNextChargingHistoryCoordinator)
