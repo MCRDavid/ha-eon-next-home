@@ -1142,6 +1142,75 @@ async def test_update_without_an_ev_has_no_dispatches(make_coord, snapshot) -> N
     assert coord.device_id is None
 
 
+NO_DEVICE = UpdateFailed("GraphQL errors: Unable to find device for given account.")
+
+
+async def test_update_with_no_device_on_the_account_has_no_ev(make_coord) -> None:
+    """A meters-only account: Kraken errors instead of returning no devices (#35)."""
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    before = dict(coord._entry.data)
+    q = AsyncMock(side_effect=[NO_DEVICE, NO_DEVICE])
+    with patch.object(coord, "async_graphql_query", q):
+        out = await coord._async_update_data()
+    assert [c.args for c in q.await_args_list] == [
+        (QUERY_EV_DATA, {"accountNumber": ACCOUNT}),
+        (QUERY_EV_DATA_NO_OCPP, {"accountNumber": ACCOUNT}),
+    ]
+    assert out["devices"] == []
+    assert out["plannedDispatches"] == []
+    assert out["registeredKrakenflexDevice"] is None
+    assert coord.device_id is None
+    assert dict(coord._entry.data) == before
+    # Only the charger field was missing, so it is asked for again next time
+    assert coord._ocpp_supported
+
+
+async def test_update_keeps_the_ev_when_only_the_charger_is_missing(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    q = AsyncMock(side_effect=[NO_DEVICE, {"devices": [_ev("KF-9")]}, {"flexPlannedDispatches": []}])
+    with patch.object(coord, "async_graphql_query", q):
+        out = await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [QUERY_EV_DATA, QUERY_EV_DATA_NO_OCPP, QUERY_DISPATCHES]
+    assert coord.device_id == "KF-9"
+    assert out["registeredKrakenflexDevice"]["krakenflexDeviceId"] == "KF-9"
+
+
+async def test_update_with_the_stored_ev_gone_and_no_device_left(make_coord) -> None:
+    coord = make_coord()
+    q = AsyncMock(side_effect=[NO_DEVICE, NO_DEVICE, NO_DEVICE])
+    with patch.object(coord, "async_graphql_query", q):
+        out = await coord._async_update_data()
+    assert [c.args[0] for c in q.await_args_list] == [
+        QUERY_EV_DATA_WITH_DISPATCHES, QUERY_EV_DATA, QUERY_EV_DATA_NO_OCPP,
+    ]
+    assert out["devices"] == []
+    assert out["plannedDispatches"] == []
+
+
+@pytest.mark.parametrize("second", [
+    UpdateFailed("GraphQL errors: Something else broke"),
+    UpdateFailed("Cannot connect to E.ON Next: boom"),
+])
+async def test_update_with_no_device_still_raises_other_errors(make_coord, second) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=[NO_DEVICE, second])):
+        with pytest.raises(UpdateFailed, match=str(second)):
+            await coord._async_update_data()
+
+
+async def test_update_does_not_swallow_other_graphql_errors(make_coord) -> None:
+    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
+    coord = make_coord(data=data)
+    q = AsyncMock(side_effect=UpdateFailed("GraphQL errors: Something else broke"))
+    with patch.object(coord, "async_graphql_query", q):
+        with pytest.raises(UpdateFailed, match="Something else"):
+            await coord._async_update_data()
+    q.assert_awaited_once()
+
+
 async def test_update_leaves_the_entry_alone_when_the_car_is_unchanged(make_coord) -> None:
     coord = make_coord()
     before = dict(coord._entry.data)
@@ -1362,6 +1431,26 @@ async def test_a_failed_first_refresh_still_closes_the_session(
     (session,) = spied_sessions
     assert session.closed
     await hass.config_entries.async_unload(entry.entry_id)  # cancels the pending retry
+
+
+class _NoDeviceKraken(FakeKraken):
+    """An account with smart meters but no EV or charger (#35)."""
+
+    async def query(self, _self, query: str, variables: dict | None = None) -> dict:
+        if "GetEVData" in query:
+            raise UpdateFailed("GraphQL errors: Unable to find device for given account.")
+        return await super().query(_self, query, variables)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_setup_succeeds_for_an_account_without_an_ev(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry, _NoDeviceKraken())
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("sensor.e_on_next_energy_electricity_current_rate") is not None
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_a_failed_platform_unload_keeps_the_entry_data(hass) -> None:

@@ -61,6 +61,8 @@ _EDGE_BLOCK_KEY = f"{DOMAIN}_edge_block_until"
 
 # Kraken's error code for an expired token
 _TOKEN_EXPIRED_CODE = "KT-CT-1124"
+# Kraken's answer to an account query when nothing smart is linked to the account
+_NO_DEVICE_MESSAGE = "Unable to find device for given account"
 
 
 def _describe_graphql_error(error: dict[str, Any]) -> str:
@@ -247,7 +249,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     raise
                 _LOGGER.debug("Combined EV query failed (%s); refetching devices", err)
         if data is None:
-            data = await self._async_query_ev(False, variables)
+            data = await self._async_query_account_devices(variables)
 
         ev_id = _ev_device(data).get("id")
         if not ev_id:
@@ -263,6 +265,30 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._sync_device_info(_ev_device(data))
         self._update_vehicle_link_issue(data)
         return _with_legacy_keys(data)
+
+    async def _async_query_account_devices(self, variables: dict[str, Any]) -> dict[str, Any]:
+        """Fetch the account's devices, treating "no device" as an empty list.
+
+        Kraken answers "Unable to find device for given account" instead of an
+        empty list when nothing smart (no EV or charger) is linked to the
+        account. That is normal for a customer who only has smart meters, so it
+        must not stop the energy and tariff entities from setting up. The
+        charger field is the likeliest to raise it, so the devices are asked for
+        again on their own first, keeping any device the account does have.
+        """
+        try:
+            return await self._async_query_ev(False, variables)
+        except UpdateFailed as err:
+            if not _is_no_device_error(err):
+                raise
+            _LOGGER.debug("EV query found no device (%s); retrying without the charger", err)
+        try:
+            return await self.async_graphql_query(QUERY_EV_DATA_NO_OCPP, variables)
+        except UpdateFailed as err:
+            if not _is_no_device_error(err):
+                raise
+            _LOGGER.debug("No EV or charger on this account (%s)", err)
+        return {"devices": []}
 
     async def _async_query_ev(
         self, with_dispatches: bool, variables: dict[str, Any]
@@ -476,6 +502,11 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
 
 # ── Response shaping ────────────────────────────────────────────────────────
+
+
+def _is_no_device_error(err: UpdateFailed) -> bool:
+    """Whether Kraken said the account has no device (no EV or charger linked)."""
+    return _NO_DEVICE_MESSAGE in str(err)
 
 
 def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
