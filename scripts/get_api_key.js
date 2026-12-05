@@ -9,6 +9,8 @@
 // clipboard. Nothing is sent anywhere except E.ON Next's own API.
 (async () => {
   const API = "https://api.eonnext-kraken.energy/v1/graphql/";
+  // The E.ON Next website's own public sign-in app ID. It's the same for every
+  // customer and only tells us where the website saved your sign-in.
   const CLIENT_ID = "OrFeFacHUoXK2afczePYMLCRMXpwRxzW";
 
   const notExpired = (jwt) => {
@@ -47,10 +49,26 @@
   };
 
   const show = async (key) => {
+    let copied = false;
     try {
       await navigator.clipboard.writeText(key);
+      copied = true;
     } catch {}
-    prompt("Your E.ON Next API key (copied to the clipboard if your browser allowed it). Paste it into Home Assistant:", key);
+    const advice = [
+      "Paste it into Home Assistant when E.ON Next Home asks for an API key.",
+      "Save it in your password manager too: E.ON Next's website never shows it,",
+      "and anyone with it can read and change your account.",
+    ];
+    console.log(
+      "\n\nYour E.ON Next API key:\n\n%c" + key + "%c\n\n" + advice.join("\n") + "\n\n",
+      "font-size:1.4em;font-weight:bold;font-family:monospace;padding:4px 8px;border:1px solid",
+      "",
+    );
+    prompt(
+      (copied ? "Your API key has been copied to the clipboard. " : "Copy your API key from the box below. ") +
+        "It's also shown in the console.\n\n" + advice.join(" "),
+      key,
+    );
   };
 
   try {
@@ -59,7 +77,15 @@
       await show(viewer.liveSecretKey);
       return;
     }
-    if (!confirm("This account has no API key yet. Create one now?")) return;
+    if (
+      !confirm(
+        "This account has no API key yet.\n\n" +
+          "Press OK to create one now, or Cancel to stop without changing anything.",
+      )
+    ) {
+      console.log("No API key created.");
+      return;
+    }
     const data = await graphql("mutation { regenerateSecretKey { key } }");
     await show(data.regenerateSecretKey.key);
   } catch (err) {

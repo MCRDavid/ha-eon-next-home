@@ -126,8 +126,8 @@ In October 2026 E.ON Next moved sign-in to a new verification-code login and sto
 1. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard)
 2. Open the browser console (F12, then the **Console** tab). Chrome may ask you to type `allow pasting` first
 3. Paste the contents of [`scripts/get_api_key.js`](scripts/get_api_key.js) and press Enter
-4. A box shows your `sk_live_…` key (it's also copied to the clipboard). If the account has no key yet, it offers to create one
-5. Paste the key into Home Assistant
+4. A box shows your `sk_live_…` key, and it's printed on its own line in the console and copied to the clipboard. If the account has no key yet, you're asked first: press **OK** to create one or **Cancel** to stop
+5. Paste the key into Home Assistant, and save it in your password manager. E.ON Next's website never shows it, and anyone with it can read and change your account
 
 The snippet only talks to E.ON Next's own API, using the sign-in your browser already has. It's short, so please read it before pasting, as you should with anything you paste into a browser console.
 
