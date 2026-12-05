@@ -6,6 +6,9 @@
         "description": "E.ON Next no longer supports email and password sign-in for integrations. Enter your E.ON Next account API key (it starts with sk_live_). See the README for how to get one.",
         "data": {
           "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your E.ON Next account API key, which starts with sk_live_. The README explains how to get it."
         }
       },
       "account": {
@@ -13,6 +16,9 @@
         "description": "Your login can see more than one E.ON Next account (for example an import account and a solar export account). Choose the account that has your smart charger or EV.",
         "data": {
           "account_number": "Account number"
+        },
+        "data_description": {
+          "account_number": "The E.ON Next account to use, as shown on your bills."
         }
       },
       "reauth_confirm": {
@@ -20,6 +26,9 @@
         "description": "E.ON Next no longer accepts the saved login. Since October 2026 integrations must use an account API key (it starts with sk_live_). See the README for how to get one.",
         "data": {
           "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your E.ON Next account API key, which starts with sk_live_. The README explains how to get it."
         }
       },
       "reconfigure": {
@@ -27,6 +36,9 @@
         "description": "Choose which E.ON Next account this integration should use.",
         "data": {
           "account_number": "Account number"
+        },
+        "data_description": {
+          "account_number": "The E.ON Next account to use, as shown on your bills."
         }
       }
     },
@@ -52,6 +64,9 @@
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
           "scan_interval": "Scan interval (minutes)"
+        },
+        "data_description": {
+          "scan_interval": "How often to check E.ON Next for charger and smart charging updates. Meter readings and tariffs follow their own schedule."
         }
       }
     }
