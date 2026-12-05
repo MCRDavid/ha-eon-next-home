@@ -8,7 +8,6 @@ from datetime import timedelta
 from typing import Any
 
 import aiohttp
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
@@ -737,7 +736,7 @@ def _describe_for_humans(prefs: dict[str, Any]) -> str:
 def _soc(value: Any) -> int | None:
     """A Decimal percentage from Kraken ("100.00") as a whole number."""
     try:
-        return int(round(float(value)))
+        return round(float(value))
     except (TypeError, ValueError):
         return None
 

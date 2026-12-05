@@ -117,7 +117,7 @@ WEEKEND = ("SATURDAY", "SUNDAY")
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
 TARIFF_SCAN_INTERVAL = 60  # minutes
-# Meter readings arrive as a daily batch 1–2 days late, so once a day is enough
+# Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
 # (each HA start also runs an import).
 CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
 # Each run re-imports this many days so late or corrected half-hours are picked up.

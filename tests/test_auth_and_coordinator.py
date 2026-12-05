@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import timedelta
+from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import urlsplit
 
@@ -22,6 +23,7 @@ from homeassistant.helpers.aiohttp_client import SERVER_SOFTWARE
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from multidict import CIMultiDict
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from test_energy import FakeKraken, _no_sleep
 
 import custom_components.eon_next_home as integration
 from custom_components.eon_next_home import auth
@@ -42,8 +44,6 @@ from custom_components.eon_next_home.const import (
     QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
 )
 
-from test_energy import FakeKraken, _no_sleep
-
 ACCOUNT = "A-1234ABCD"
 HTML_HEADERS = {"Content-Type": "text/html", "Server": "CloudFront"}
 
@@ -61,7 +61,7 @@ class _Unreadable:
 class FakeResponse:
     """Just enough of aiohttp.ClientResponse for auth.py and coordinator.py."""
 
-    REASONS = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 418: "I'm a teapot", 500: "Server Error"}
+    REASONS: ClassVar[dict[int, str]] = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 418: "I'm a teapot", 500: "Server Error"}
 
     def __init__(self, status=200, headers=None, body="", json_data=None) -> None:
         self.status = status
@@ -1697,7 +1697,9 @@ async def test_setup_wires_up_the_charging_history_coordinator(
 ) -> None:
     from homeassistant.config_entries import ConfigEntry
 
-    from custom_components.eon_next_home.history import EonNextChargingHistoryCoordinator
+    from custom_components.eon_next_home.history import (
+        EonNextChargingHistoryCoordinator,
+    )
 
     entry = _integration_entry(hass)
     names = []

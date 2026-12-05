@@ -7,7 +7,6 @@ from typing import Any
 
 import aiohttp
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import callback
@@ -27,8 +26,8 @@ from .const import (
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
-    MIN_SCAN_INTERVAL,
     DOMAIN,
+    MIN_SCAN_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)

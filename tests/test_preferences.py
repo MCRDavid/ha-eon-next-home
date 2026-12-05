@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, call, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import async_capture_events
+from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
 from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home.const import (
@@ -31,8 +32,6 @@ from custom_components.eon_next_home.coordinator import (
 )
 from custom_components.eon_next_home.number import EonNextEVSocNumber
 from custom_components.eon_next_home.time import EonNextEVReadyByTime
-
-from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 SLEEP = "custom_components.eon_next_home.coordinator.asyncio.sleep"
