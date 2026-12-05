@@ -73,7 +73,7 @@
         },
         "target_charge": {
           "name": "Target charge",
-          "description": "Charge the car to this level (10–100%)."
+          "description": "Charge the car to this level (10–100%, in steps of 5)."
         },
         "ready_by": {
           "name": "Ready by",

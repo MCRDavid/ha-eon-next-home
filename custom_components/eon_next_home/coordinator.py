@@ -292,7 +292,11 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             current = describe_preferences(
                 _schedules_of(_ev_device(await self._async_read_preferences()))
             )
-            target = current["target_charge"] or DEFAULT_TARGET_SOC
+            # Nothing to re-plan: writing defaults would create settings the
+            # owner never chose
+            if current["target_charge"] is None or current["ready_by"] is None:
+                raise HomeAssistantError("E.ON Next holds no charging preferences to re-plan")
+            target = current["target_charge"]
             nudge = target - 5 if target - 5 >= 10 else target + 5
             # Only the target is given: each write keeps the ready-by time E.ON holds
             await self._async_write_preferences(nudge, None, False)  # pragma: no mutate: None and False are both falsy

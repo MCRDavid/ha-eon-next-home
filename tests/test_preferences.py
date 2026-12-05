@@ -640,16 +640,25 @@ async def test_replan_stays_within_the_allowed_range(make_coord, target, nudge) 
     assert _sent(mutate) == [("07:00", nudge), ("07:00", target)]
 
 
-async def test_replan_with_no_preferences_uses_the_defaults(make_coord) -> None:
+@pytest.mark.parametrize(
+    "schedules",
+    [
+        None,
+        [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": None}],
+        [{"dayOfWeek": "MONDAY", "time": None, "max": 80.0}],
+    ],
+)
+async def test_replan_refuses_when_eon_holds_no_preferences(make_coord, schedules) -> None:
+    # Writing defaults would create settings the owner never chose
     coord = _coord_with(make_coord, None)
-    query = AsyncMock(side_effect=[
-        _held(None), _held(None), _held(_week("07:00:00", 75.0)), _held(_week("07:00:00", 75.0)), _held(_week("07:00:00", 80.0)),
-    ])
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate, patch.object(
-        coord, "async_graphql_query", query
-    ), patch.object(coord, "async_request_refresh", AsyncMock()):
-        await coord.async_replan()
-    assert _sent(mutate) == [("07:00", 75), ("07:00", 80)]
+        coord, "async_graphql_query", AsyncMock(return_value=_held(schedules))
+    ), patch.object(coord, "async_request_refresh", AsyncMock()) as refresh:
+        with pytest.raises(HomeAssistantError, match="^E.ON Next holds no charging preferences to re-plan$"):
+            await coord.async_replan()
+    mutate.assert_not_awaited()
+    refresh.assert_not_awaited()
+    assert not coord._prefs_lock.locked()
 
 
 async def test_replan_says_when_it_may_have_left_the_nudge_in_place(make_coord) -> None:
@@ -752,6 +761,8 @@ async def test_set_charge_preferences_action(hass, actions) -> None:
         {"config_entry_id": "E1"},
         {"target_charge": 5},
         {"target_charge": 101},
+        {"target_charge": 82},
+        {"target_charge": 99},
         {"target_charge": "lots"},
         {"ready_by": "25:00"},
         {"ready_by": "06:15", "colour": "red"},
@@ -764,7 +775,7 @@ async def test_set_charge_preferences_rejects_bad_input(hass, actions, data) -> 
     coordinator.async_set_charge_preferences.assert_not_awaited()
 
 
-@pytest.mark.parametrize("value", [10, 100])
+@pytest.mark.parametrize("value", [10, 85, 100])
 async def test_set_charge_preferences_accepts_the_ends_of_the_range(hass, actions, value) -> None:
     coordinator = _loaded(hass, "E1")["E1"]
     await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": value}, blocking=True)
@@ -835,3 +846,11 @@ async def test_replan_keeps_other_writes_out_until_it_is_done(hass, make_coord) 
     assert sent == [("08:00", 75), ("08:00", 80), ("06:00", 80)]
     assert held == {"time": "06:00", "max": 80}
     assert not coord._prefs_lock.locked()
+
+
+def test_target_charge_must_be_in_steps_of_5() -> None:
+    from custom_components.eon_next_home import _in_steps_of_5
+
+    assert _in_steps_of_5(85) == 85
+    with pytest.raises(vol.Invalid, match="^target_charge must be a multiple of 5, not 82$"):
+        _in_steps_of_5(82)

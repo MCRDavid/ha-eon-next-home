@@ -35,12 +35,19 @@ _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
+def _in_steps_of_5(value: int) -> int:
+    """The target charge moves in 5% steps, as the entity and the action's slider do."""
+    if value % 5:
+        raise vol.Invalid(f"target_charge must be a multiple of 5, not {value}")
+    return value
+
+
 SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
     vol.Schema(
         {
             vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
             vol.Optional(ATTR_TARGET_CHARGE): vol.All(
-                vol.Coerce(int), vol.Range(min=10, max=100)
+                vol.Coerce(int), vol.Range(min=10, max=100), _in_steps_of_5
             ),
             vol.Optional(ATTR_READY_BY): cv.time,
         }
