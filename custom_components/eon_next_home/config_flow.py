@@ -198,6 +198,10 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> dict[str, Any] | None:
         """Validate the API key; return entry data, or None with errors filled in."""
         api_key = normalise_api_key(api_key)
+        if "*" in api_key:
+            # E.ON shows an existing key with all but its start hidden
+            errors[CONF_API_KEY] = "masked_key"
+            return None
         if not api_key.startswith(API_KEY_PREFIX):
             # Catch common copy mistakes (a browser token, an account number)
             # before asking E.ON Next, so the error can say what's wrong.

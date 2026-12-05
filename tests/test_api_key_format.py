@@ -41,6 +41,15 @@ async def test_wrong_format_is_rejected_without_calling_eon(hass, bad_key: str) 
     assert errors == {"api_key": "invalid_key_format"}
 
 
+async def test_masked_key_gets_its_own_error(hass) -> None:
+    """The hidden form E.ON shows for an existing key is called out clearly."""
+    flow = EonNextHomeConfigFlow()
+    flow.hass = hass
+    errors: dict[str, str] = {}
+    assert await flow._try_authenticate("sk_live_AbCd" + "*" * 28, errors) is None
+    assert errors == {"api_key": "masked_key"}
+
+
 async def test_valid_format_goes_to_eon(hass) -> None:
     """A tidy sk_live_ key is passed on to E.ON Next, trimmed."""
     flow = EonNextHomeConfigFlow()

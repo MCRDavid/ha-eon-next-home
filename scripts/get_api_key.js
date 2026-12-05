@@ -1,12 +1,13 @@
 // Get your E.ON Next account API key for the E.ON Next Home integration.
 //
-// 1. Sign in at https://www.eonnext.com/dashboard in a desktop browser.
-// 2. Open the browser console (F12, then the Console tab).
-// 3. Paste this whole script and press Enter.
+// Computer: sign in at https://www.eonnext.com/dashboard, open the browser
+// console (F12, then Console), paste this whole script and press Enter.
+// Phone or tablet: use scripts/get_api_key.bookmarklet.txt (see the README).
 //
-// It reuses the sign-in your browser already has, shows your existing API key
-// (or offers to create one if the account has none) and copies it to the
-// clipboard. Nothing is sent anywhere except E.ON Next's own API.
+// It reuses the sign-in your browser already has and only talks to E.ON
+// Next's own API. If the account has no key it offers to create one. E.ON
+// only shows a key in full once, when it's created, so if one already exists
+// it tells you how it starts and offers to replace it.
 (async () => {
   const API = "https://api.eonnext-kraken.energy/v1/graphql/";
   // The E.ON Next website's own public sign-in app ID. It's the same for every
@@ -56,7 +57,7 @@
     } catch {}
     const advice = [
       "Paste it into Home Assistant when E.ON Next Home asks for an API key.",
-      "Save it in your password manager too: E.ON Next's website never shows it,",
+      "Save it in your password manager now: E.ON won't show it in full again,",
       "and anyone with it can read and change your account.",
     ];
     console.log(
@@ -73,11 +74,28 @@
 
   try {
     const { viewer } = await graphql("{ viewer { liveSecretKey } }");
-    if (viewer.liveSecretKey) {
-      await show(viewer.liveSecretKey);
+    const current = viewer.liveSecretKey;
+    if (current && !current.includes("*")) {
+      await show(current);
       return;
     }
-    if (
+    if (current) {
+      // E.ON hides all but the start of an existing key, e.g. sk_live_AbCd*****
+      const hint = current.replace(/\*+$/, "");
+      const answer = prompt(
+        `This account already has an API key starting ${hint}\n\n` +
+          "E.ON only shows a key in full once, when it's created. If you saved it " +
+          "(check your password manager for a key starting like this), press Cancel " +
+          "and use that.\n\n" +
+          "Otherwise you can replace it. The old key stops working straight away " +
+          "everywhere it's used (Home Assistant, Predbat and so on).\n\n" +
+          "To replace it, type REPLACE below and press OK. Press Cancel to keep it.",
+      );
+      if ((answer || "").trim().toUpperCase() !== "REPLACE") {
+        console.log("Your existing API key was not changed.");
+        return;
+      }
+    } else if (
       !confirm(
         "This account has no API key yet.\n\n" +
           "Press OK to create one now, or Cancel to stop without changing anything.",

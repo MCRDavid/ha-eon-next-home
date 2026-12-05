@@ -121,17 +121,29 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 ### Getting your API key
 
-In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key. E.ON Next's website doesn't display it, but you can copy it in one step from a desktop browser:
+In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key (it starts with `sk_live_`). E.ON Next's website and app don't display it, but a short script can get it using the sign-in your browser already has. It only talks to E.ON Next's own API.
+
+An account has **one** live API key, and E.ON only shows it in full **once**, when it's created. If you already use one elsewhere (e.g. Predbat or EnergyDock) and saved it, use that same key.
+
+**On a computer**
 
 1. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard)
 2. Open the browser console (F12, then the **Console** tab). Chrome may ask you to type `allow pasting` first
 3. Paste the contents of [`scripts/get_api_key.js`](scripts/get_api_key.js) and press Enter
-4. A box shows your `sk_live_…` key, and it's printed on its own line in the console and copied to the clipboard. If the account has no key yet, you're asked first: press **OK** to create one or **Cancel** to stop
-5. Paste the key into Home Assistant, and save it in your password manager. E.ON Next's website never shows it, and anyone with it can read and change your account
 
-The snippet only talks to E.ON Next's own API, using the sign-in your browser already has. It's short, so please read it before pasting, as you should with anything you paste into a browser console.
+**On a phone or tablet**
 
-An account has **one** live API key. If you already use one elsewhere (e.g. Predbat or EnergyDock), use that same key. Creating a new one stops the old key working everywhere. To deliberately replace your key, use the Python script instead: copy the **Authorization** request header of any `api.eonnext-kraken.energy` request from the browser's **Network** tab, then run `python scripts/get_api_key.py --regenerate` and paste it when asked.
+1. Open [`scripts/get_api_key.bookmarklet.txt`](scripts/get_api_key.bookmarklet.txt), tap **Raw**, and copy all of it
+2. Bookmark any page, then edit that bookmark: name it `E.ON API key` and replace its address with the text you copied
+3. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard), then open the bookmark. In Safari, tap it in your bookmarks. In Chrome on Android, type `E.ON API key` in the address bar and tap the bookmark when it's suggested
+
+**What happens next**
+
+- **No key yet:** you're asked first. Press **OK** to create one, or **Cancel** to stop
+- **Key already exists:** E.ON only shows how it starts, e.g. `sk_live_AbCd`, so you can find it in your password manager. If you can't, type `REPLACE` and press **OK** to create a new one. The old key stops working straight away everywhere it's used
+- Your new key is shown in a box ready to copy (on a computer it's also copied to the clipboard and printed on its own line in the console)
+
+Paste the key into Home Assistant, and **save it in your password manager**. E.ON won't show it in full again, and anyone with it can read and change your account. Please read the script before running it, as you should with anything you paste into a browser.
 
 ### Upgrading from 1.1.4 or earlier
 
