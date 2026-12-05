@@ -28,8 +28,6 @@ from .auth import (
 )
 from .const import (
     ADAPTIVE_BUSY_MINUTES,
-    ADAPTIVE_IDLE_FACTOR,
-    ADAPTIVE_IDLE_MAX,
     CONF_ADAPTIVE_POLLING,
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
@@ -51,7 +49,6 @@ from .const import (
     QUERY_EV_DATA_NO_OCPP,
     QUERY_EV_DATA_WITH_DISPATCHES,
     QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
-    SMART_CONTROL_READY_STATES,
     VEHICLE_LINK_BROKEN_STATES,
     WEEKDAYS,
     WEEKEND,
@@ -536,11 +533,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         - For ADAPTIVE_BUSY_MINUTES after the car's smart-control state or E.ON's
           plan changes (plugged in, unplugged, a new plan): every
           MIN_SCAN_INTERVAL minutes, so a new plan or a problem shows quickly.
-        - While no car is plugged in and nothing is planned: ADAPTIVE_IDLE_FACTOR
-          times the scan interval, up to ADAPTIVE_IDLE_MAX minutes.
-        - Otherwise the scan interval.
-        Never faster than every MIN_SCAN_INTERVAL minutes, never slower than the
-        scan interval when it's set above ADAPTIVE_IDLE_MAX.
+        - Otherwise the scan interval. Never slower: the burst only starts once
+          a poll sees the change, so polling less often while idle would delay
+          a newly plugged-in car's plan.
         """
         now = dt_util.utcnow()
         state = (_ev_device(data).get("status") or {}).get("currentState")
@@ -556,8 +551,6 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         base = self._scan_interval
         if self._busy_until and now < self._busy_until:
             interval = min(base, timedelta(minutes=MIN_SCAN_INTERVAL))
-        elif not plan and str(state or "").upper() not in SMART_CONTROL_READY_STATES:  # pragma: no mutate: "" and "XXXX" are both not a ready state
-            interval = max(base, min(base * ADAPTIVE_IDLE_FACTOR, timedelta(minutes=ADAPTIVE_IDLE_MAX)))
         else:
             interval = base
         if interval != self.update_interval:

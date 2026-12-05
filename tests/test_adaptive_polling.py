@@ -1,8 +1,9 @@
 """Tests for adaptive polling (an option, off by default).
 
 With it on, the EV coordinator polls every 2 minutes for 15 minutes after the
-car is plugged in or unplugged or E.ON changes its plan, and half as often (up
-to an hour) while no car is plugged in. With it off, nothing changes.
+car is plugged in or unplugged or E.ON changes its plan, and at the scan
+interval the rest of the time - never slower, as the burst only starts once a
+poll sees the change. With it off, nothing changes.
 """
 from __future__ import annotations
 
@@ -49,18 +50,18 @@ async def test_off_by_default_nothing_changes(make_coord) -> None:
 
 async def test_plugging_in_polls_quickly_then_settles(make_coord) -> None:
     coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
-    # Nothing plugged in, nothing planned: twice the scan interval
-    assert await _poll(coord, _snapshot("NONE"), START) == _minutes(30)
+    # Nothing plugged in, nothing planned: the scan interval, never slower
+    assert await _poll(coord, _snapshot("NONE"), START) == _minutes(15)
     # Plugged in: every 2 minutes...
-    assert await _poll(coord, _snapshot("SMART_CONTROL_CAPABLE"), START + _minutes(30)) == _minutes(2)
+    assert await _poll(coord, _snapshot("SMART_CONTROL_CAPABLE"), START + _minutes(15)) == _minutes(2)
     # ...including when E.ON's plan arrives, which starts the 15 minutes again
-    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(32)) == _minutes(2)
-    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(46)) == _minutes(2)
+    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(17)) == _minutes(2)
+    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(31)) == _minutes(2)
     # 15 minutes with no change: back to the scan interval (still plugged in)
-    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(47)) == _minutes(15)
-    # Unplugged: quick again for a while, then the slower idle polling
-    assert await _poll(coord, _snapshot("NONE"), START + _minutes(62)) == _minutes(2)
-    assert await _poll(coord, _snapshot("NONE"), START + _minutes(77)) == _minutes(30)
+    assert await _poll(coord, _snapshot(slots=[SLOT]), START + _minutes(32)) == _minutes(15)
+    # Unplugged: quick again for a while, then the scan interval
+    assert await _poll(coord, _snapshot("NONE"), START + _minutes(47)) == _minutes(2)
+    assert await _poll(coord, _snapshot("NONE"), START + _minutes(62)) == _minutes(15)
 
 
 async def test_the_first_poll_is_not_a_change(make_coord) -> None:
@@ -84,37 +85,30 @@ async def test_a_moved_slot_counts_as_a_new_plan(make_coord) -> None:
     assert await _poll(coord2, _snapshot(slots=[{**SLOT, "energyAddedKwh": "-9"}]), START + _minutes(15)) == _minutes(15)
 
 
+@pytest.mark.parametrize("scan", [2, 15, 45, 90])
 @pytest.mark.parametrize(
-    "scan, idle",
+    "snapshot",
     [
-        (15, 30),
-        (2, 4),
-        # Capped at an hour...
-        (45, 60),
-        # ...but never slower than the scan interval itself
-        (90, 90),
+        _snapshot("NONE"),
+        _snapshot("SMART_CONTROL_CAPABLE"),
+        _snapshot("smart_control_in_progress", slots=[SLOT]),
+        {"devices": [{**_ev("DEV1"), "status": None}], "flexPlannedDispatches": []},
     ],
+    ids=["unplugged", "plugged in", "charging", "no status"],
 )
-async def test_idle_interval(make_coord, scan, idle) -> None:
+async def test_without_a_change_it_is_the_scan_interval(make_coord, scan, snapshot) -> None:
+    # Never slower than the scan interval, plugged in or not: the 2-minute burst
+    # only starts once a poll sees the change, so a slower idle poll would
+    # delay a newly plugged-in car's plan
     coord = make_coord(options={CONF_SCAN_INTERVAL: scan, CONF_ADAPTIVE_POLLING: True})
-    assert await _poll(coord, _snapshot("NONE"), START) == _minutes(idle)
+    assert await _poll(coord, snapshot, START) == _minutes(scan)
+    assert await _poll(coord, snapshot, START + _minutes(scan)) == _minutes(scan)
 
 
-@pytest.mark.parametrize("state", ["SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING", "smart_control_capable"])
-async def test_a_plugged_in_car_is_not_idle_even_without_a_plan(make_coord, state) -> None:
-    coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
-    assert await _poll(coord, _snapshot(state), START) == _minutes(15)
-
-
-async def test_a_plan_without_a_known_state_is_not_idle(make_coord) -> None:
-    coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
-    snapshot = _snapshot(slots=[SLOT])
-    snapshot["devices"][0]["status"] = None
-    assert await _poll(coord, snapshot, START) == _minutes(15)
-    snapshot = _snapshot("NONE")
-    snapshot["devices"][0]["status"] = None
-    coord2 = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
-    assert await _poll(coord2, snapshot, START) == _minutes(30)
+async def test_a_scan_interval_of_2_minutes_stays_2_when_busy(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 2, CONF_ADAPTIVE_POLLING: True})
+    await _poll(coord, _snapshot("NONE"), START)
+    assert await _poll(coord, _snapshot(), START + _minutes(2)) == _minutes(2)
 
 
 async def test_busy_polling_ends_exactly_after_15_minutes(make_coord) -> None:
@@ -136,7 +130,7 @@ async def test_the_interval_is_only_logged_when_it_changes(make_coord, caplog) -
     messages = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Adaptive polling")]
     assert messages == [
         "Adaptive polling: next E.ON Next poll in 0:02:00",
-        "Adaptive polling: next E.ON Next poll in 0:30:00",
+        "Adaptive polling: next E.ON Next poll in 0:15:00",
     ]
 
 
