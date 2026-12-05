@@ -1149,6 +1149,8 @@ async def test_update_with_a_stored_device_that_has_gone_ends_up_with_no_ev(make
         data = await coord._async_update_data()
     assert data["devices"] == []
     assert coord.device_id is None
+    coord.data = data
+    assert coord.has_ev is False
 
 
 async def test_update_does_not_retry_connection_errors(make_coord) -> None:
