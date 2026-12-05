@@ -156,6 +156,9 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if not self._account_numbers:
             auth_data = await self._try_authenticate(entry.data.get(CONF_API_KEY, ""), errors)
             if auth_data is None:
+                # A stored key that fails the format check can't sign in either
+                if CONF_API_KEY in errors:
+                    return self.async_abort(reason="invalid_auth")
                 return self.async_abort(reason=errors.get("base", "unknown"))
 
         if user_input is not None:

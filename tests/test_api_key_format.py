@@ -57,3 +57,27 @@ async def test_valid_format_goes_to_eon(hass) -> None:
     assert errors == {}
     assert data["api_key"] == "sk_live_abc"
     assert obtain.await_args.args[1] == "sk_live_abc"
+
+
+async def test_reconfigure_with_badly_formatted_stored_key_aborts_invalid_auth(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    """Reconfigure reports invalid_auth, not unknown, for an unusable stored key."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from homeassistant import config_entries
+
+    from custom_components.eon_next_home.const import DOMAIN
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="A-1",
+        data={"account_number": "A-1", "api_key": ""},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    assert result["type"] == "abort"
+    assert result["reason"] == "invalid_auth"
