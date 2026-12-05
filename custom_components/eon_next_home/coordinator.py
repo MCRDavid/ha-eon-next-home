@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -16,6 +16,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .auth import (
     InvalidAuthError,
@@ -26,6 +27,10 @@ from .auth import (
     is_edge_block,
 )
 from .const import (
+    ADAPTIVE_BUSY_MINUTES,
+    ADAPTIVE_IDLE_FACTOR,
+    ADAPTIVE_IDLE_MAX,
+    CONF_ADAPTIVE_POLLING,
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
     CONF_SCAN_INTERVAL,
@@ -38,6 +43,7 @@ from .const import (
     DOMAIN,
     EVENT_PREFERENCES_CHANGED,
     ISSUE_VEHICLE_LINK,
+    MIN_SCAN_INTERVAL,
     MUTATION_SET_DEVICE_PREFS,
     QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
@@ -45,6 +51,7 @@ from .const import (
     QUERY_EV_DATA_NO_OCPP,
     QUERY_EV_DATA_WITH_DISPATCHES,
     QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+    SMART_CONTROL_READY_STATES,
     VEHICLE_LINK_BROKEN_STATES,
     WEEKDAYS,
     WEEKEND,
@@ -150,6 +157,12 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # two overlapping writes would each send back the other's stale value.
         # One at a time, from the fresh read to the read-back.
         self._prefs_lock = asyncio.Lock()
+        # Adaptive polling (opt-in): what the last poll saw, and until when to
+        # keep polling quickly after something changed
+        self._adaptive: bool = entry.options.get(CONF_ADAPTIVE_POLLING, False)
+        self._scan_interval = timedelta(minutes=scan_minutes)
+        self._last_seen: tuple[Any, ...] | None = None
+        self._busy_until: datetime | None = None
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -513,7 +526,43 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data = self._keep_shown_preferences(data)
         else:
             self._note_outside_change(self.data, data)
+        if self._adaptive:
+            self._adapt_interval(data)
         return _with_legacy_keys(data)
+
+    def _adapt_interval(self, data: dict[str, Any]) -> None:
+        """Choose when to poll next (adaptive polling only).
+
+        - For ADAPTIVE_BUSY_MINUTES after the car's smart-control state or E.ON's
+          plan changes (plugged in, unplugged, a new plan): every
+          MIN_SCAN_INTERVAL minutes, so a new plan or a problem shows quickly.
+        - While no car is plugged in and nothing is planned: ADAPTIVE_IDLE_FACTOR
+          times the scan interval, up to ADAPTIVE_IDLE_MAX minutes.
+        - Otherwise the scan interval.
+        Never faster than every MIN_SCAN_INTERVAL minutes, never slower than the
+        scan interval when it's set above ADAPTIVE_IDLE_MAX.
+        """
+        now = dt_util.utcnow()
+        state = (_ev_device(data).get("status") or {}).get("currentState")
+        plan = tuple(
+            (d.get("start"), d.get("end"))
+            for d in data.get("flexPlannedDispatches") or []
+        )
+        seen = (state, plan)
+        if self._last_seen is not None and seen != self._last_seen:
+            self._busy_until = now + timedelta(minutes=ADAPTIVE_BUSY_MINUTES)
+        self._last_seen = seen
+
+        base = self._scan_interval
+        if self._busy_until and now < self._busy_until:
+            interval = min(base, timedelta(minutes=MIN_SCAN_INTERVAL))
+        elif not plan and str(state or "").upper() not in SMART_CONTROL_READY_STATES:  # pragma: no mutate: "" and "XXXX" are both not a ready state
+            interval = max(base, min(base * ADAPTIVE_IDLE_FACTOR, timedelta(minutes=ADAPTIVE_IDLE_MAX)))
+        else:
+            interval = base
+        if interval != self.update_interval:
+            _LOGGER.debug("Adaptive polling: next E.ON Next poll in %s", interval)
+            self.update_interval = interval
 
     async def _async_query_ev(
         self, with_dispatches: bool, variables: dict[str, Any]

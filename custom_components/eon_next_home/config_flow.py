@@ -21,6 +21,7 @@ from homeassistant.helpers.selector import (
 from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_token
 from .const import (
     CONF_ACCOUNT_NUMBER,
+    CONF_ADAPTIVE_POLLING,
     CONF_DEVICE_ID,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
@@ -215,6 +216,7 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
         current_interval = self.config_entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
         )
+        current_adaptive = self.config_entry.options.get(CONF_ADAPTIVE_POLLING, False)
 
         return self.async_show_form(
             step_id="init",
@@ -224,6 +226,7 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL,
                         default=current_interval,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                    vol.Required(CONF_ADAPTIVE_POLLING, default=current_adaptive): bool,
                 }
             ),
         )
