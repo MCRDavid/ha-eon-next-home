@@ -264,6 +264,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     raise
                 _LOGGER.debug("No EV device on the account (%s)", err)
                 data = {"devices": []}
+                # A stored ID that has gone must not be used for writes. If a car
+                # is linked again, the next poll finds it and stores its ID.
+                self.device_id = None
 
         ev_id = _ev_device(data).get("id")
         if not ev_id:

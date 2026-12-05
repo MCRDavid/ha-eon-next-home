@@ -1148,6 +1148,7 @@ async def test_update_with_a_stored_device_that_has_gone_ends_up_with_no_ev(make
     with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=[err, err])):
         data = await coord._async_update_data()
     assert data["devices"] == []
+    assert coord.device_id is None
 
 
 async def test_update_does_not_retry_connection_errors(make_coord) -> None:
