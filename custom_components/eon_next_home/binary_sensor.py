@@ -119,11 +119,10 @@ async def async_setup_entry(
         entities.append(EonNextPlanLateBinarySensor(data.ev))
         entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
-    if electricity and electricity.is_time_of_use:
-        entities.append(EonNextOffPeakBinarySensor(data.tariffs))
     if electricity and electricity.off_peak_rate is not None:
-        # Only with a cheaper rate to fall back on: a time-of-use tariff with a
-        # single rate would leave Cheap Rate unknown for good
+        # Only with a cheaper rate to compare against: a time-of-use tariff
+        # with a single rate would leave both unknown for good
+        entities.append(EonNextOffPeakBinarySensor(data.tariffs))
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
     async_add_entities(entities)
 

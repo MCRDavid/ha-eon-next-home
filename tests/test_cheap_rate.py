@@ -192,16 +192,16 @@ def _setup_data(tariff):
 @pytest.mark.parametrize(
     "tariff, off_peak, cheap",
     [
-        # Two rates: both new entities
+        # Two rates: all three
         (_tariff(), True, True),
-        # Time-of-use windows but one distinct rate: Cheap Rate would be
-        # unknown for good, so neither new entity (Off-Peak as before)
+        # Time-of-use windows but one distinct rate: Off-Peak and Cheap Rate
+        # would be unknown for good, so none of the three
         (
             _tariff([
                 RateWindow(datetime(2026, 12, 5, 0, 0, tzinfo=UTC), datetime(2026, 12, 5, 6, 0, tzinfo=UTC), PEAK),
                 RateWindow(datetime(2026, 12, 5, 6, 0, tzinfo=UTC), datetime(2026, 12, 6, 0, 0, tzinfo=UTC), PEAK),
             ]),
-            True,
+            False,
             False,
         ),
         # Flat tariff
