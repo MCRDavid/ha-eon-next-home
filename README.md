@@ -139,6 +139,14 @@ An account has **one** live API key. If you already use one elsewhere (e.g. Pred
 
 After updating, Home Assistant will show a **Re-authenticate** card for E.ON Next Home under **Settings → Devices & Services**. Enter your API key there. Your entities and history are kept, and the old saved email and password are removed.
 
+### Removing the integration
+
+1. Go to **Settings → Devices & Services** and open **E.ON Next Home**
+2. Click the **⋮** menu on the entry and choose **Delete**
+3. If you installed through HACS, open **HACS**, find **E.ON Next Home**, click **⋮** → **Remove**, then restart Home Assistant. For a manual install, delete `config/custom_components/eon_next_home/` and restart
+
+The imported electricity and gas statistics stay in your history after removal, so past days in the Energy dashboard aren't lost. Remove them from **Settings → Dashboards → Energy** if you no longer want them shown. Your API key keeps working for anything else that uses it.
+
 ---
 
 ## Requirements
