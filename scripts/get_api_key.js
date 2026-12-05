@@ -1,8 +1,7 @@
 // Get your E.ON Next account API key for the E.ON Next Home integration.
 //
-// Computer: sign in at https://www.eonnext.com/dashboard, open the browser
-// console (F12, then Console), paste this whole script and press Enter.
-// Phone or tablet: use scripts/get_api_key.bookmarklet.txt (see the README).
+// Sign in at https://www.eonnext.com/dashboard on a computer, open the
+// browser console (F12, then Console), paste this whole script and press Enter.
 //
 // It reuses the sign-in your browser already has and only talks to E.ON
 // Next's own API. If the account has no key it offers to create one. E.ON

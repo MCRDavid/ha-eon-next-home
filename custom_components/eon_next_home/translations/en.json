@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "E.ON Next Home",
-        "description": "Enter your E.ON Next account API key. It starts with sk_live_. E.ON Next's website doesn't show it, so sign in at eonnext.com and follow the [setup guide]({key_help_url}) to get it in one step on a computer, phone or tablet.",
+        "description": "Enter your E.ON Next account API key. It starts with sk_live_. E.ON Next's website doesn't show it, so sign in at eonnext.com and follow the [setup guide]({key_help_url}) to get it in one step on a computer.",
         "data": {
           "api_key": "API key"
         }
