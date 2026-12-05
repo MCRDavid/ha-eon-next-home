@@ -273,7 +273,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             await self.async_set_preferences(ready_by, target_soc)
             return await self._async_confirm_preferences(
-                ready_by, target_soc, previous, announce
+                ready_by, target_soc, ev.get("id"), previous, announce
             )
         finally:
             self._prefs_writing -= 1
@@ -288,10 +288,15 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self,
         ready_by: str,
         target_soc: int,
+        device_id: str | None,
         previous: list[dict[str, Any]],
         announce: bool,
     ) -> dict[str, Any]:
-        """Read back what was just written; show it, announce it, or raise."""
+        """Read back what was just written; show it, announce it, or raise.
+
+        device_id and previous are the car and preferences E.ON held just
+        before the write.
+        """
         expected = normalise_schedules(
             [{"dayOfWeek": d, "time": ready_by, "max": target_soc} for d in (*WEEKDAYS, *WEEKEND)]
         )
@@ -307,6 +312,17 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._show_schedules(ev.get("id"), schedules)
         held = describe_preferences(schedules)
         if normalise_schedules(schedules) != expected:
+            # E.ON took the write and then put something else in its place (its
+            # own default, say). Nobody in Home Assistant chose that, and as it's
+            # already shown the next poll won't see it change, so it's reported
+            # now - unless E.ON simply ignored the write and nothing changed.
+            if (
+                announce
+                and ev.get("id") == device_id
+                and normalise_schedules(schedules)
+                and normalise_schedules(schedules) != normalise_schedules(previous)
+            ):
+                self._fire_preferences_changed("outside_home_assistant", previous, schedules, ev)
             raise HomeAssistantError(
                 f"E.ON Next accepted {target_soc}% by {ready_by} but still shows "
                 f"{_describe_for_humans(held)}"

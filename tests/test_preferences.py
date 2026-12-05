@@ -569,6 +569,40 @@ async def test_overlapping_writes_take_turns(hass, make_coord) -> None:
     assert not coord._prefs_lock.locked()
 
 
+@pytest.mark.parametrize(
+    "held, announce, reported",
+    [
+        # E.ON took the write, then put its own default in place of 90% by 06:00
+        (_held(_week("08:00:00", 80.0)), True, True),
+        # Asked not to announce
+        (_held(_week("08:00:00", 80.0)), False, False),
+        # E.ON ignored the write: nothing changed
+        (_held(_week("06:00:00", 90.0)), True, False),
+        # E.ON now shows no preferences at all
+        (_held(None), True, False),
+        # The read-back is for another car
+        ({"devices": [_ev("DEV2", schedules=_week("08:00:00", 80.0))]}, True, False),
+    ],
+)
+async def test_a_write_eon_replaced_is_reported_as_an_outside_change(
+    hass, make_coord, held, announce, reported
+) -> None:
+    # Without the event, the README's restore automation would never hear of
+    # it: what E.ON holds is already shown, so the next poll sees no change
+    coord = _coord_with(make_coord, _week("06:00:00", 90.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    query = AsyncMock(side_effect=[_held(_week("06:00:00", 90.0)), held, held])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", query
+    ), patch(SLEEP, AsyncMock()):
+        with pytest.raises(HomeAssistantError, match="^E.ON Next accepted 100% by 04:00 but still shows"):
+            await coord.async_set_charge_preferences(100, "04:00", announce=announce)
+    await hass.async_block_till_done()
+    assert _payloads(events) == (
+        [_event("outside_home_assistant", (90, "06:00"), (80, "08:00"))] if reported else []
+    )
+
+
 # ── Entities ───────────────────────────────────────────────────────────────────
 
 
