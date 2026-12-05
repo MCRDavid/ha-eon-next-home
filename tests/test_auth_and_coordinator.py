@@ -1659,6 +1659,39 @@ async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_the_entry_reloads_when_an_ev_appears_on_an_energy_only_account(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    entry = _integration_entry(hass)
+    fake = _KrakenNoEV()
+
+    async def query(self, q, v=None):
+        return await fake.query(self, q, v)
+
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=query,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert hass.data[DOMAIN][entry.entry_id].ev.has_ev is False
+
+        # A car gets linked: the next poll finds it and the entry reloads
+        fake.__class__ = _KrakenWithEV
+        await hass.data[DOMAIN][entry.entry_id].ev.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert entry.state is ConfigEntryState.LOADED
+        stored = hass.data[DOMAIN][entry.entry_id]
+        assert stored.ev.has_ev is True
+        assert stored.history is not None
+        registered = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        assert [e for e in registered if e.domain == "switch"]
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_setup_wires_up_the_charging_history_coordinator(
     recorder_mock, hass, enable_custom_integrations
 ) -> None:
