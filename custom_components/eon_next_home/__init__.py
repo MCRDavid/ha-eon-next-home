@@ -55,10 +55,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # History is extra information, so don't hold up setup for it: its sensors
     # show unknown until the first answer, and a failure just retries on schedule
-    history = EonNextChargingHistoryCoordinator(hass, coordinator)
-    entry.async_create_background_task(
-        hass, history.async_refresh(), f"{DOMAIN}_charging_history"
-    )
+    # Accounts without an EV (energy-only customers) have no history to fetch
+    history = None
+    if coordinator.has_ev:
+        history = EonNextChargingHistoryCoordinator(hass, coordinator)
+        entry.async_create_background_task(
+            hass, history.async_refresh(), f"{DOMAIN}_charging_history"
+        )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
         ev=coordinator, tariffs=tariffs, consumption=consumption, history=history

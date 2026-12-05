@@ -1119,6 +1119,37 @@ async def test_update_recovers_when_the_stored_id_is_rejected(make_coord) -> Non
     assert coord.device_id == "NEW"
 
 
+async def test_update_treats_an_account_with_no_ev_as_having_no_devices(make_coord) -> None:
+    """Energy-only customers: Kraken has no device to find, which is not a failure."""
+    coord = make_coord(data={**{k: v for k, v in BASE_DATA.items() if k != "device_id"}, "token_expiry": int(time.time()) + 10_000})
+    q = AsyncMock(side_effect=UpdateFailed("GraphQL errors: Unable to find device for given account."))
+    with patch.object(coord, "async_graphql_query", q):
+        data = await coord._async_update_data()
+    assert data["devices"] == []
+    assert data["flexPlannedDispatches"] == []
+    assert data["plannedDispatches"] == []
+    q.assert_awaited_once()
+    coord.data = data
+    assert coord.has_ev is False
+    assert coord.ev_device_id is None
+
+
+async def test_update_still_fails_on_other_graphql_errors_with_no_stored_device(make_coord) -> None:
+    coord = make_coord(data={**{k: v for k, v in BASE_DATA.items() if k != "device_id"}, "token_expiry": int(time.time()) + 10_000})
+    q = AsyncMock(side_effect=UpdateFailed("GraphQL errors: Something else"))
+    with patch.object(coord, "async_graphql_query", q):
+        with pytest.raises(UpdateFailed, match="Something else"):
+            await coord._async_update_data()
+
+
+async def test_update_with_a_stored_device_that_has_gone_ends_up_with_no_ev(make_coord) -> None:
+    coord = make_coord()
+    err = UpdateFailed("GraphQL errors: Unable to find device for given account.")
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=[err, err])):
+        data = await coord._async_update_data()
+    assert data["devices"] == []
+
+
 async def test_update_does_not_retry_connection_errors(make_coord) -> None:
     coord = make_coord()
     q = AsyncMock(side_effect=UpdateFailed("Cannot connect to E.ON Next: boom"))
@@ -1585,6 +1616,47 @@ async def test_a_mutation_stays_a_mutation_after_an_expiry_retry(make_coord) -> 
             await coord.async_graphql_mutation("m", {})
 
 
+class _KrakenWithEV(FakeKraken):
+    """FakeKraken for an account that has an EV."""
+
+    async def query(self, _self, query, variables=None):
+        if "GetEVData" in query:
+            return {"devices": [_ev()], "ocppConnection": None}
+        if "GetDispatches" in query:
+            return {"flexPlannedDispatches": []}
+        if "ChargingHistory" in query:
+            return {}
+        return await super().query(_self, query, variables)
+
+
+class _KrakenNoEV(FakeKraken):
+    """FakeKraken for an energy-only account: Kraken has no device to find."""
+
+    async def query(self, _self, query, variables=None):
+        if "GetEVData" in query:
+            raise UpdateFailed("GraphQL errors: Unable to find device for given account.")
+        return await super().query(_self, query, variables)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry, _KrakenNoEV())
+
+    assert entry.state is ConfigEntryState.LOADED
+    stored = hass.data[DOMAIN][entry.entry_id]
+    assert stored.ev.has_ev is False
+    assert stored.history is None
+    # Only the energy entities exist: nothing hangs off the EV
+    registered = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    assert registered, "the energy entities should still be created"
+    assert not [e for e in registered if e.domain in ("switch", "number", "time")]
+
+
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_setup_wires_up_the_charging_history_coordinator(
     recorder_mock, hass, enable_custom_integrations
@@ -1602,7 +1674,7 @@ async def test_setup_wires_up_the_charging_history_coordinator(
         return original(self, hass_, target, name, *args, **kwargs)
 
     with patch.object(ConfigEntry, "async_create_background_task", spy):
-        assert await _set_up(hass, entry)
+        assert await _set_up(hass, entry, _KrakenWithEV())
 
     stored = hass.data[DOMAIN][entry.entry_id]
     assert isinstance(stored.history, EonNextChargingHistoryCoordinator)
