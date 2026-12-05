@@ -3,8 +3,9 @@
 E.ON can accept a change to the target charge or ready-by time and still not
 keep it (it has reset a car to its own defaults of 80% by 08:00 minutes after a
 write). So every write is read back, a change made outside Home Assistant is
-reported as an event, and a value that isn't being changed is sent back as E.ON
-holds it now rather than from a poll that may be stale.
+reported as an event, and E.ON is read fresh before every write rather than
+trusting a poll that may be stale: a value that isn't being changed is sent back
+as E.ON holds it now, and the event's previous values are E.ON's own.
 """
 from __future__ import annotations
 
@@ -114,16 +115,17 @@ def test_describe_for_humans(prefs, text) -> None:
 async def test_a_write_is_read_back_shown_and_announced(hass, make_coord) -> None:
     coord = _coord_with(make_coord, _week("08:00:00", 80.0))
     events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
-    query = AsyncMock(return_value=_held(_week("04:00:00", 100.0)))
+    query = AsyncMock(side_effect=[_held(_week("08:00:00", 80.0)), _held(_week("04:00:00", 100.0))])
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate, patch.object(
         coord, "async_graphql_query", query
     ), patch(SLEEP, AsyncMock()) as sleep:
         held = await coord.async_set_charge_preferences(100, "04:00:30")
 
     assert _sent(mutate) == [("04:00", 100)]
-    # Both values given, so the only read is the read-back
-    query.assert_awaited_once_with(QUERY_DEVICE_PREFERENCES, {"accountNumber": ACCOUNT})
+    # Read fresh before the write, even with both values given, and back after it
+    assert query.await_args_list == [call(QUERY_DEVICE_PREFERENCES, {"accountNumber": ACCOUNT})] * 2
     sleep.assert_not_awaited()
+    assert coord._prefs_writing == 0
     assert held == {"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
     # The entities show the confirmed values straight away, not after the next poll
     assert coord.data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
@@ -199,11 +201,10 @@ async def test_nothing_to_set_is_an_error(make_coord) -> None:
 
 
 async def test_a_write_eon_did_not_keep_is_an_error(hass, make_coord) -> None:
-    coord = _coord_with(make_coord, _week("04:00:00", 100.0))
-    coord._last_written = "earlier"
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
     events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
     reset = _held(_week("08:00:00", 80.0))
-    query = AsyncMock(side_effect=[reset, reset])
+    query = AsyncMock(side_effect=[reset, reset, reset])
     with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
         coord, "async_graphql_query", query
     ), patch(SLEEP, AsyncMock()) as sleep:
@@ -212,13 +213,14 @@ async def test_a_write_eon_did_not_keep_is_an_error(hass, make_coord) -> None:
             match=r"^E\.ON Next accepted 100% by 04:00 but still shows 80% by 08:00$",
         ):
             await coord.async_set_charge_preferences(100, "04:00:59")
-    # Looked twice, with one pause between
-    assert query.await_count == 2
+    # Read once before the write, then looked twice, with one pause between
+    assert query.await_count == 3
     sleep.assert_awaited_once_with(CONFIRM_RETRY_DELAY)
     assert CONFIRM_RETRY_DELAY == 3
     # The entities show what E.ON really holds, and nothing is announced
     assert coord.data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 80
-    assert coord._last_written == "earlier"
+    # A failed write doesn't leave later polls thinking one is still going on
+    assert coord._prefs_writing == 0
     await hass.async_block_till_done()
     assert events == []
 
@@ -240,14 +242,14 @@ async def test_the_error_says_when_eon_shows_different_days(make_coord) -> None:
 
 async def test_a_slow_eon_is_given_a_second_look(make_coord) -> None:
     coord = _coord_with(make_coord, _week("08:00:00", 80.0))
-    query = AsyncMock(side_effect=[_held(_week("08:00:00", 80.0)), _held(_week("04:00:00", 100.0))])
+    old = _held(_week("08:00:00", 80.0))
+    query = AsyncMock(side_effect=[old, old, _held(_week("04:00:00", 100.0))])
     with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
         coord, "async_graphql_query", query
     ), patch(SLEEP, AsyncMock()) as sleep:
         held = await coord.async_set_charge_preferences(100, "04:00")
     sleep.assert_awaited_once_with(CONFIRM_RETRY_DELAY)
     assert held["target_charge"] == 100
-    assert coord._last_written == normalise_schedules(_week())
 
 
 async def test_no_event_when_nothing_changed_or_when_asked_not_to(hass, make_coord) -> None:
@@ -258,7 +260,7 @@ async def test_no_event_when_nothing_changed_or_when_asked_not_to(hass, make_coo
     ):
         await coord.async_set_charge_preferences(100, "04:00")
     with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
-        coord, "async_graphql_query", AsyncMock(return_value=_held(_week("05:00:00")))
+        coord, "async_graphql_query", AsyncMock(side_effect=[_held(_week()), _held(_week("05:00:00"))])
     ):
         await coord.async_set_charge_preferences(100, "05:00", announce=False)
     await hass.async_block_till_done()
@@ -333,30 +335,208 @@ async def test_a_poll_reports_eons_own_change(hass, make_coord, caplog) -> None:
 
 
 @pytest.mark.parametrize(
-    "before, after, last_written",
+    "before, after",
     [
         # First poll after start-up: nothing to compare with
-        (None, _ev(schedules=_week("08:00:00")), None),
+        (None, _ev(schedules=_week("08:00:00"))),
         # Unchanged
-        (_ev(schedules=_week()), _ev(schedules=_week("04:00:00", 100)), None),
+        (_ev(schedules=_week()), _ev(schedules=_week("04:00:00", 100))),
         # E.ON switched to another car: its preferences are its own
-        (_ev(schedules=_week()), _ev("DEV2", schedules=_week("08:00:00", 80.0)), None),
+        (_ev(schedules=_week()), _ev("DEV2", schedules=_week("08:00:00", 80.0))),
         # E.ON stopped reporting preferences
-        (_ev(schedules=_week()), _ev(schedules=None), None),
-        # The poll saw this integration's own write before its read-back landed
-        (_ev(schedules=_week("08:00:00", 80.0)), _ev(schedules=_week()), normalise_schedules(_week())),
+        (_ev(schedules=_week()), _ev(schedules=None)),
         # No car at all
-        (_ev(schedules=_week()), None, None),
+        (_ev(schedules=_week()), None),
     ],
 )
-async def test_no_outside_change_is_reported(hass, make_coord, before, after, last_written) -> None:
+async def test_no_outside_change_is_reported(hass, make_coord, before, after) -> None:
     coord = make_coord()
     coord.data = coord_mod._with_legacy_keys({"devices": [before]}) if before else None
-    coord._last_written = last_written
     events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
-    coord._note_outside_change(coord.data, {"devices": [after] if after else []})
+    assert coord._note_outside_change(coord.data, {"devices": [after] if after else []}) is False
     await hass.async_block_till_done()
     assert events == []
+
+
+def _event(changed_by, was, now):
+    """The preferences_changed payload for DEV1 ("My EV")."""
+    return {
+        "device_id": "DEV1",
+        "vehicle": "My EV",
+        "changed_by": changed_by,
+        "target_charge": now[0],
+        "ready_by": now[1],
+        "same_every_day": True,
+        "previous_target_charge": was[0],
+        "previous_ready_by": was[1],
+    }
+
+
+def _payloads(events):
+    return [{k: v for k, v in e.data.items() if k != "config_entry_id"} for e in events]
+
+
+async def test_the_same_values_set_again_outside_ha_are_reported(hass, make_coord) -> None:
+    # HA writes 100% by 04:00, E.ON resets to 80% by 08:00, then someone sets
+    # 100% by 04:00 again in the E.ON app. Both outside changes are reported:
+    # nothing about the earlier write lingers to hide the second one.
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", AsyncMock(side_effect=[_held(_week("08:00:00", 80.0)), _held(_week())])
+    ):
+        await coord.async_set_charge_preferences(100, "04:00")
+    for schedules in (_week("08:00:00", 80.0), _week()):
+        snapshot = {"devices": [_ev(schedules=schedules)], "flexPlannedDispatches": []}
+        with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)):
+            coord.data = await coord._async_update_data()
+    await hass.async_block_till_done()
+    assert _payloads(events) == [
+        _event("home_assistant", (80, "08:00"), (100, "04:00")),
+        _event("outside_home_assistant", (100, "04:00"), (80, "08:00")),
+        _event("outside_home_assistant", (80, "08:00"), (100, "04:00")),
+    ]
+
+
+async def test_a_change_the_last_poll_missed_is_reported_before_the_write(hass, make_coord) -> None:
+    # The last poll says 80% by 08:00, but E.ON was changed to 90% by 06:00
+    # since. That's reported on its own, and the write's previous values are
+    # E.ON's, not the poll's.
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    query = AsyncMock(side_effect=[_held(_week("06:00:00", 90.0)), _held(_week())])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", query
+    ):
+        await coord.async_set_charge_preferences(100, "04:00")
+    await hass.async_block_till_done()
+    assert _payloads(events) == [
+        _event("outside_home_assistant", (80, "08:00"), (90, "06:00")),
+        _event("home_assistant", (90, "06:00"), (100, "04:00")),
+    ]
+
+
+async def test_writing_what_eon_already_holds_reports_only_the_outside_change(hass, make_coord) -> None:
+    # The poll is stale (80% by 08:00); E.ON already holds 100% by 04:00, set
+    # in the app. Writing 100% by 04:00 changes nothing, so only the app's
+    # change is reported - and the entities show it if the write then fails.
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    with patch.object(
+        coord, "async_graphql_mutation", AsyncMock(side_effect=HomeAssistantError("down"))
+    ), patch.object(coord, "async_graphql_query", AsyncMock(return_value=_held(_week()))):
+        with pytest.raises(HomeAssistantError, match="^down$"):
+            await coord.async_set_charge_preferences(100, "04:00")
+    assert coord.data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
+    assert coord._prefs_writing == 0
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value=_held(_week()))
+    ):
+        await coord.async_set_charge_preferences(100, "04:00")
+    await hass.async_block_till_done()
+    assert _payloads(events) == [_event("outside_home_assistant", (80, "08:00"), (100, "04:00"))]
+
+
+async def test_no_change_found_before_a_write_leaves_the_data_alone(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    shown = coord.data
+    with patch.object(coord, "async_graphql_mutation", AsyncMock(side_effect=HomeAssistantError("down"))), patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value=_held(_week()))
+    ):
+        with pytest.raises(HomeAssistantError):
+            await coord.async_set_charge_preferences(90, "04:00")
+    assert coord.data is shown
+    assert coord._prefs_version == 1
+
+
+def _poll_during(coord, overlap, schedules, dev_id="DEV1"):
+    """A poll answer, with `overlap` run while the poll is in flight."""
+    async def answer(*_args, **_kwargs):
+        overlap()
+        return {"devices": [_ev(dev_id, schedules=schedules)], "flexPlannedDispatches": []}
+    return AsyncMock(side_effect=answer)
+
+
+@pytest.mark.parametrize(
+    "overlap",
+    [
+        # A write began while the poll was in flight and hasn't finished
+        pytest.param(lambda c: setattr(c, "_prefs_writing", 1), id="write in progress"),
+        # A write started and finished while the poll was in flight
+        pytest.param(lambda c: setattr(c, "_prefs_version", c._prefs_version + 1), id="write finished"),
+    ],
+)
+async def test_a_poll_overlapping_a_write_keeps_what_is_shown(hass, make_coord, overlap) -> None:
+    # What the write read back is at least as new as what the poll fetched,
+    # which may be from before the write: it's neither shown nor reported
+    coord = _coord_with(make_coord, _week())
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    with patch.object(coord, "async_graphql_query", _poll_during(coord, lambda: overlap(coord), _week("08:00:00", 80.0))):
+        data = await coord._async_update_data()
+    assert data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
+    assert data["devices"][0]["status"]["currentState"] == "SMART_CONTROL_CAPABLE"
+    await hass.async_block_till_done()
+    assert events == []
+
+
+async def test_a_poll_overlapping_a_write_for_another_car_shows_that_car(hass, make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    with patch.object(
+        coord, "async_graphql_query", _poll_during(coord, lambda: setattr(coord, "_prefs_writing", 1), _week("08:00:00", 80.0), "DEV2")
+    ):
+        data = await coord._async_update_data()
+    assert data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 80
+    await hass.async_block_till_done()
+    assert events == []
+
+
+async def test_keep_shown_preferences(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    other = {"id": "BATTERY", "deviceType": "BATTERIES"}
+    polled = {"devices": [other, _ev(schedules=_week("08:00:00", 80.0))], "flexPlannedDispatches": [1]}
+    kept = coord._keep_shown_preferences(polled)
+    assert kept["devices"] == [other, _ev(schedules=_week())]
+    assert kept["flexPlannedDispatches"] == [1]
+    # Another car: its own preferences stand
+    other_car = {"devices": [_ev("DEV2", schedules=_week("08:00:00", 80.0))]}
+    assert coord._keep_shown_preferences(other_car) is other_car
+    # Nothing shown yet: the poll's answer stands
+    coord.data = None
+    assert coord._keep_shown_preferences(polled) is polled
+
+
+async def test_writes_move_the_version_on_and_count_while_in_progress(make_coord) -> None:
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    coord._prefs_version = 5
+    # Another write is still going on
+    coord._prefs_writing = 1
+    query = AsyncMock(side_effect=[_held(_week("08:00:00", 80.0)), _held(_week())])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", query
+    ):
+        await coord.async_set_charge_preferences(100, "04:00")
+    # Once for the write starting, once for the read-back being shown
+    assert coord._prefs_version == 7
+    assert coord._prefs_writing == 1
+
+
+async def test_showing_fresh_preferences_moves_the_version_on(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    coord._show_schedules("OTHER", _week("08:00:00", 80.0))
+    assert coord._prefs_version == 0
+    coord._show_schedules("DEV1", _week("08:00:00", 80.0))
+    assert coord._prefs_version == 1
+    coord.data = None
+    coord._show_schedules("DEV1", _week())
+    assert coord._prefs_version == 1
+
+
+async def test_a_change_is_reported_when_nothing_overlaps(hass, make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    assert coord._prefs_version == 0
+    assert coord._prefs_writing == 0
+    assert coord._note_outside_change(coord.data, _held(_week("08:00:00", 80.0))) is True
 
 
 # ── Entities ───────────────────────────────────────────────────────────────────

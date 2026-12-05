@@ -136,10 +136,14 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._token_lock = asyncio.Lock()
         # False once E.ON's API has removed the deprecated ocppConnection field
         self._ocpp_supported = True
-        # The schedules this integration last wrote and E.ON confirmed, so a
-        # poll that sees them (before the confirmation is merged in) isn't
-        # reported as a change made outside Home Assistant
-        self._last_written: tuple[tuple[str, str | None, int | None], ...] | None = None  # pragma: no mutate: None and "" never equal a schedules tuple
+        # A poll that overlaps a preference write may carry the values from
+        # before it, or the write itself before its read-back lands. Either way
+        # it isn't news, so such a poll neither reports a change nor replaces
+        # the preferences being shown. _prefs_version moves on when a write
+        # starts and when fresh preferences are shown; _prefs_writing counts
+        # writes still in progress.
+        self._prefs_version = 0
+        self._prefs_writing = 0
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -229,49 +233,61 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> dict[str, Any]:
         """Set the target charge and/or ready-by time, and confirm E.ON kept them.
 
-        E.ON always stores both values together, so a value that isn't given is
-        taken from what E.ON holds right now (read fresh, not from the last
-        poll, which could be minutes old and would undo a recent change). Once
-        written, the preferences are read back: E.ON can accept a change and
-        still not keep it. Raises HomeAssistantError if they don't match.
-        Returns what E.ON now holds (see describe_preferences).
+        E.ON's preferences are read fresh first, not taken from the last poll,
+        which could be minutes old: E.ON always stores both values together, so
+        a value that isn't given is sent back as E.ON holds it now, and the
+        event reports what E.ON really held before the write. A change made
+        outside Home Assistant since the last poll is reported on its own
+        first. Once written, the preferences are read back: E.ON can accept a
+        change and still not keep it. Raises HomeAssistantError if they don't
+        match. Returns what E.ON now holds (see describe_preferences).
         """
         if target_soc is None and ready_by is None:
             raise HomeAssistantError("Give a target charge, a ready-by time or both")
-        if target_soc is None or ready_by is None:
-            current = describe_preferences(await self._async_read_schedules())
+        self._prefs_version += 1
+        self._prefs_writing += 1
+        try:
+            now = await self._async_read_preferences()
+            ev = _ev_device(now)
+            if self._note_outside_change(self.data, now):
+                self._show_schedules(ev.get("id"), _schedules_of(ev))
+            previous = _schedules_of(ev)
+            current = describe_preferences(previous)
             if target_soc is None:
                 target_soc = current["target_charge"] or DEFAULT_TARGET_SOC
             if ready_by is None:
                 ready_by = current["ready_by"] or DEFAULT_READY_BY
-        target_soc = int(target_soc)
-        ready_by = ready_by[:5]
+            target_soc = int(target_soc)
+            ready_by = ready_by[:5]
 
-        await self.async_set_preferences(ready_by, target_soc)
-        return await self._async_confirm_preferences(ready_by, target_soc, announce)
+            await self.async_set_preferences(ready_by, target_soc)
+            return await self._async_confirm_preferences(
+                ready_by, target_soc, previous, announce
+            )
+        finally:
+            self._prefs_writing -= 1
 
-    async def _async_read_schedules(self) -> list[dict[str, Any]]:
-        """The EV's schedules as E.ON holds them right now."""
-        data = await self.async_graphql_query(
+    async def _async_read_preferences(self) -> dict[str, Any]:
+        """The account's devices with their preferences, as E.ON holds them now."""
+        return await self.async_graphql_query(
             QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
         )
-        return ((_ev_device(data).get("preferences") or {}).get("schedules")) or []
 
     async def _async_confirm_preferences(
-        self, ready_by: str, target_soc: int, announce: bool
+        self,
+        ready_by: str,
+        target_soc: int,
+        previous: list[dict[str, Any]],
+        announce: bool,
     ) -> dict[str, Any]:
         """Read back what was just written; show it, announce it, or raise."""
         expected = normalise_schedules(
             [{"dayOfWeek": d, "time": ready_by, "max": target_soc} for d in (*WEEKDAYS, *WEEKEND)]
         )
-        previous = _schedules_of(_ev_device(self.data))
         for attempt in range(2):
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
-            data = await self.async_graphql_query(
-                QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
-            )
-            ev = _ev_device(data)
+            ev = _ev_device(await self._async_read_preferences())
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
                 break
@@ -284,7 +300,6 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"E.ON Next accepted {target_soc}% by {ready_by} but still shows "
                 f"{_describe_for_humans(held)}"
             )
-        self._last_written = expected
         if announce and normalise_schedules(previous) != expected:
             self._fire_preferences_changed("home_assistant", previous, schedules, ev)
         return held
@@ -296,6 +311,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         devices = self.data.get("devices") or []
         if not any(d.get("id") == device_id for d in devices):
             return
+        self._prefs_version += 1
         updated = [
             {**d, "preferences": {**(d.get("preferences") or {}), "schedules": schedules}}
             if d.get("id") == device_id
@@ -306,27 +322,37 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _note_outside_change(
         self, old: dict[str, Any] | None, new: dict[str, Any]
-    ) -> None:
-        """Fire preferences_changed when a poll shows E.ON's values changed.
+    ) -> bool:
+        """Fire preferences_changed when E.ON's values have changed; True if so.
 
-        Nothing is reported on the first poll, when the linked car changes, or
-        when the poll merely shows this integration's own last write.
+        Nothing is reported when there was nothing to compare with (the first
+        poll), when the linked car changes, or when E.ON shows no preferences.
         """
         old_ev, new_ev = _ev_device(old), _ev_device(new)
         if old_ev.get("id") != new_ev.get("id"):
-            return
+            return False
         before, after = _schedules_of(old_ev), _schedules_of(new_ev)
         normalised = normalise_schedules(after)
         if not normalised or normalised == normalise_schedules(before):
-            return
-        if normalised == self._last_written:
-            return
+            return False
         _LOGGER.info(
             "E.ON Next's charging preferences were changed outside Home Assistant: %s -> %s",
             _describe_for_humans(describe_preferences(before)),
             _describe_for_humans(describe_preferences(after)),
         )
         self._fire_preferences_changed("outside_home_assistant", before, after, new_ev)
+        return True
+
+    def _keep_shown_preferences(self, data: dict[str, Any]) -> dict[str, Any]:
+        """data with the EV's preferences as currently shown, if it's the same car."""
+        shown = _ev_device(self.data)
+        if not shown or shown.get("id") != _ev_device(data).get("id"):
+            return data
+        devices = [
+            {**d, "preferences": shown.get("preferences")} if d.get("id") == shown["id"] else d
+            for d in data.get("devices") or []
+        ]
+        return {**data, "devices": devices}
 
     def _fire_preferences_changed(
         self,
@@ -376,6 +402,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         fails or returns the old car's dispatches, so the devices are fetched on
         their own and the dispatches again for the new ID.
         """
+        prefs_version = self._prefs_version
         variables = {"accountNumber": self.account_number}
         data: dict[str, Any] | None = None
         if self.device_id:
@@ -405,7 +432,11 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._sync_device_info(_ev_device(data))
         self._update_vehicle_link_issue(data)
-        self._note_outside_change(self.data, data)
+        if self._prefs_writing or self._prefs_version != prefs_version:
+            # A write overlapped this poll: what's shown is at least as new
+            data = self._keep_shown_preferences(data)
+        else:
+            self._note_outside_change(self.data, data)
         return _with_legacy_keys(data)
 
     async def _async_query_ev(
