@@ -41,6 +41,9 @@ async def async_get_config_entry_diagnostics(
     """Return redacted diagnostics for a config entry."""
     data: EonNextData = hass.data[DOMAIN][entry.entry_id]
     tariffs = data.tariffs.data or {}
+    # Known limit: only the values in the entry now. A token that a refresh has
+    # since replaced isn't scrubbed if an old error message quoted it. Accepted:
+    # it needs Kraken to echo a token in error text, and nothing suggests it does.
     # Longest first, so a value that contains another is replaced whole
     secrets = sorted(
         {
