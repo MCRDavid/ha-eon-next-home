@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
-from .energy_entity import EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 
 
 def _smart_control_ready(data: dict[str, Any]) -> bool | None:
@@ -35,21 +35,6 @@ def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     if not isinstance(state, str) or not state:
         return None
     return state.upper() in SMART_CONTROL_READY_STATES
-
-
-def _planned_slots(data: dict[str, Any] | None) -> list[tuple[datetime, datetime]]:
-    """E.ON's planned slots as (start, end), earliest first.
-
-    Slots without a UTC offset are skipped: they can't be compared with an
-    aware "now" or ready-by time.
-    """
-    slots = []
-    for d in (data or {}).get("plannedDispatches") or []:
-        start = dt_util.parse_datetime(d.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        end = dt_util.parse_datetime(d.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        if start and end and start.tzinfo and end.tzinfo:
-            slots.append((start, end))
-    return sorted(slots)
 
 
 def _ready_by_after(moment: datetime, data: dict[str, Any] | None) -> datetime | None:
@@ -134,8 +119,11 @@ async def async_setup_entry(
         entities.append(EonNextPlanLateBinarySensor(data.ev))
         entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
-    if electricity and electricity.is_time_of_use:
+    if electricity and electricity.off_peak_rate is not None:
+        # Only with a cheaper rate to compare against: a time-of-use tariff
+        # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
+        entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
 
@@ -232,7 +220,8 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         self._unsub_boundary: CALLBACK_TYPE | None = None
 
     def _slots(self) -> list[tuple[datetime, datetime]]:
-        return _planned_slots(self.coordinator.data)
+        # Every planned slot, boost included: the car is charging either way
+        return smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
 
     @property
     def is_on(self) -> bool | None:
@@ -309,7 +298,7 @@ class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Binar
 
     def _plan(self) -> tuple[datetime | None, datetime | None]:
         """(when the plan finishes, the ready-by time it has to meet)."""
-        slots = _planned_slots(self.coordinator.data)
+        slots = smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
         if not slots:
             return None, None
         return max(end for _, end in slots), _ready_by_after(slots[0][0], self.coordinator.data)
@@ -360,3 +349,31 @@ class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
             return None
         rate = tariff.rate_at(dt_util.utcnow())
         return None if rate is None else rate <= tariff.off_peak_rate
+
+
+class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
+    """On whenever electricity is at the off-peak rate for the whole home.
+
+    That's the tariff's off-peak window, or (on Next Drive Smart) any time one
+    of E.ON's smart-charging slots is running. Boost charging doesn't count.
+    """
+
+    _attr_icon = "mdi:home-lightning-bolt-outline"
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator, ev, "cheap_rate")
+        self._attr_name = "Electricity Cheap Rate"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True while the whole home is on the off-peak rate."""
+        tariff = self.tariff
+        if not tariff or tariff.off_peak_rate is None:
+            return None
+        return self.cheap_reason() is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why it's cheap: "off_peak", "smart_charge_slot" or None."""
+        return {"reason": self.cheap_reason()}
