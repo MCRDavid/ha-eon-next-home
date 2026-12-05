@@ -1398,7 +1398,8 @@ async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
 
     entry = _integration_entry(hass)
     assert entry.minor_version == 1
-    assert await _set_up(hass, entry)
+    # An account with an EV: only then is there a device to name
+    assert await _set_up(hass, entry, _KrakenEV())
     assert entry.minor_version == 2
     assert entry.data["name_device_after_vehicle"] is True
     # Through the entry's own devices: async_get_device is deprecated (and
@@ -1408,9 +1409,8 @@ async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
         for d in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
         if (DOMAIN, ACCOUNT) in d.identifiers
     ]
-    # The car-name path (FakeKraken's EV has no name, so its fallback), not the
-    # fixed "E.ON Next" new entries get
-    assert device.name == "E.ON Next EV"
+    # Named after the car, not the fixed "E.ON Next" new entries get
+    assert device.name == "My EV"
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
