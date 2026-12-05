@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
-from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 
 
 def _smart_control_ready(data: dict[str, Any]) -> bool | None:
@@ -35,21 +35,6 @@ def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     if not isinstance(state, str) or not state:
         return None
     return state.upper() in SMART_CONTROL_READY_STATES
-
-
-def _planned_slots(data: dict[str, Any] | None) -> list[tuple[datetime, datetime]]:
-    """E.ON's planned slots as (start, end), earliest first.
-
-    Slots without a UTC offset are skipped: they can't be compared with an
-    aware "now" or ready-by time.
-    """
-    slots = []
-    for d in (data or {}).get("plannedDispatches") or []:
-        start = dt_util.parse_datetime(d.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        end = dt_util.parse_datetime(d.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        if start and end and start.tzinfo and end.tzinfo:
-            slots.append((start, end))
-    return sorted(slots)
 
 
 def _ready_by_after(moment: datetime, data: dict[str, Any] | None) -> datetime | None:
@@ -136,6 +121,9 @@ async def async_setup_entry(
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.is_time_of_use:
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
+    if electricity and electricity.off_peak_rate is not None:
+        # Only with a cheaper rate to fall back on: a time-of-use tariff with a
+        # single rate would leave Cheap Rate unknown for good
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
@@ -233,7 +221,8 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         self._unsub_boundary: CALLBACK_TYPE | None = None
 
     def _slots(self) -> list[tuple[datetime, datetime]]:
-        return _planned_slots(self.coordinator.data)
+        # Every planned slot, boost included: the car is charging either way
+        return smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
 
     @property
     def is_on(self) -> bool | None:
@@ -310,7 +299,7 @@ class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Binar
 
     def _plan(self) -> tuple[datetime | None, datetime | None]:
         """(when the plan finishes, the ready-by time it has to meet)."""
-        slots = _planned_slots(self.coordinator.data)
+        slots = smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
         if not slots:
             return None, None
         return max(end for _, end in slots), _ready_by_after(slots[0][0], self.coordinator.data)

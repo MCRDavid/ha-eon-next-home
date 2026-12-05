@@ -192,7 +192,8 @@ async def async_setup_entry(
             EonNextDataUpToSensor(data.consumption, fuel),
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
-    if electricity and electricity.is_time_of_use:
+    if electricity and electricity.off_peak_rate is not None:
+        # Only with a cheaper rate to fall back on, like Electricity Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
     async_add_entities(entities)
 

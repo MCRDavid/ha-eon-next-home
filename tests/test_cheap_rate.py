@@ -169,6 +169,64 @@ def test_smart_slots_sorted_and_filtered() -> None:
         ]
     }
     assert [s.hour for s, _ in energy_entity.smart_slots(data)] == [10, 20]
+    # Every slot, boost included, for Smart Charge Slot Active and Plan Late
+    assert [s.hour for s, _ in energy_entity.smart_slots(data, smart_only=False)] == [10, 13, 20]
+
+
+def _setup_data(tariff):
+    """hass.data for an account with no EV and only the given electricity tariff."""
+    return SimpleNamespace(
+        ev=SimpleNamespace(has_ev=False, data=None, async_add_listener=lambda *a, **k: (lambda: None)),
+        tariffs=SimpleNamespace(
+            data={"electricity": tariff} if tariff else {},
+            account_number="A-1",
+            device_info=DEVICE,
+            last_update_success=True,
+            async_add_listener=lambda *a, **k: (lambda: None),
+        ),
+        consumption=SimpleNamespace(fuels=[]),
+        history=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "tariff, off_peak, cheap",
+    [
+        # Two rates: both new entities
+        (_tariff(), True, True),
+        # Time-of-use windows but one distinct rate: Cheap Rate would be
+        # unknown for good, so neither new entity (Off-Peak as before)
+        (
+            _tariff([
+                RateWindow(datetime(2026, 12, 5, 0, 0, tzinfo=UTC), datetime(2026, 12, 5, 6, 0, tzinfo=UTC), PEAK),
+                RateWindow(datetime(2026, 12, 5, 6, 0, tzinfo=UTC), datetime(2026, 12, 6, 0, 0, tzinfo=UTC), PEAK),
+            ]),
+            True,
+            False,
+        ),
+        # Flat tariff
+        (_tariff([]), False, False),
+        # No electricity tariff
+        (None, False, False),
+    ],
+)
+async def test_the_new_entities_need_an_off_peak_rate(hass, tariff, off_peak, cheap) -> None:
+    from custom_components.eon_next_home.const import DOMAIN
+
+    entry = SimpleNamespace(entry_id="E1")
+    data = _setup_data(tariff)
+    hass.data.setdefault(DOMAIN, {})["E1"] = data
+    added = []
+    await bs.async_setup_entry(hass, entry, added.extend)
+    await sn.async_setup_entry(hass, entry, added.extend)
+    kinds = {type(e) for e in added}
+    assert (bs.EonNextOffPeakBinarySensor in kinds) is off_peak
+    assert (bs.EonNextCheapRateBinarySensor in kinds) is cheap
+    assert (sn.EonNextEffectiveRateSensor in kinds) is cheap
+    # Both follow the EV coordinator as well as the tariff
+    for e in added:
+        if isinstance(e, (bs.EonNextCheapRateBinarySensor, sn.EonNextEffectiveRateSensor)):
+            assert e._ev is data.ev
 
 
 async def test_updates_follow_the_ev_and_wake_at_each_slot_boundary(hass) -> None:

@@ -84,15 +84,20 @@ class EonNextTariffEntity(CoordinatorEntity[EonNextTariffCoordinator]):
         self.async_write_ha_state()
 
 
-def smart_slots(ev_data: dict[str, Any] | None) -> list[tuple[datetime, datetime]]:
-    """E.ON's planned smart-charging slots as (start, end), earliest first.
+def smart_slots(
+    ev_data: dict[str, Any] | None, smart_only: bool = True
+) -> list[tuple[datetime, datetime]]:
+    """E.ON's planned charging slots as (start, end), earliest first.
 
-    Boost slots are left out: E.ON bills boost charging at the normal rate.
-    Slots without a UTC offset are skipped, as they can't be placed in time.
+    With smart_only (the default), boost slots are left out: E.ON bills boost
+    charging at the normal rate, so only smart-charging slots make the home's
+    rate cheap. smart_only=False gives every planned slot, boost included (the
+    Smart Charge Slot Active and Plan Late sensors). Slots without a UTC
+    offset are skipped, as they can't be placed in time.
     """
     slots = []
     for d in (ev_data or {}).get("plannedDispatches") or []:
-        if ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]:
+        if smart_only and ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]:
             continue
         start = dt_util.parse_datetime(d.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
         end = dt_util.parse_datetime(d.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
