@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 import time
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -91,6 +91,17 @@ def _integration(recorder_mock, enable_custom_integrations):
     The consumption import's pauses between pages are skipped so setup is quick.
     """
     with patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep):
+        yield
+
+
+@pytest.fixture
+def entity_registry_enabled_by_default():
+    """Create the diagnostic entities enabled, as if the user had turned them on."""
+    with patch(
+        "homeassistant.helpers.entity.Entity.entity_registry_enabled_default",
+        new_callable=PropertyMock,
+        return_value=True,
+    ):
         yield
 
 
@@ -208,7 +219,7 @@ def test_parse_meter_info_traditional_meter_and_empty() -> None:
 
 
 async def test_meter_devices_replace_energy_device(hass: HomeAssistant) -> None:
-    """Each fuel's tariff and readings live on its meter device."""
+    """Each fuel's tariff and readings live on its meter device; diagnostics start disabled."""
     await _setup(hass, FakeKraken())
 
     registry = er.async_get(hass)
@@ -218,6 +229,16 @@ async def test_meter_devices_replace_energy_device(hass: HomeAssistant) -> None:
         for key in ("current_rate", "standing_charge", "readings_up_to"):
             entity = registry.async_get(_entity_id(hass, f"{ACCOUNT}_{fuel}_{key}"))
             assert entity.device_id == device.id
+        for key in ("status", "point"):
+            entity = registry.async_get(_entity_id(hass, f"{ACCOUNT}_{fuel}_meter_{key}"))
+            assert entity.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            assert entity.entity_category == "diagnostic"
+    for unique_id, platform in (
+        (f"{ACCOUNT}_electricity_meter_data_frequency", "sensor"),
+        (f"{ACCOUNT}_electricity_meter_consumer_access_device", "binary_sensor"),
+    ):
+        entity = registry.async_get(_entity_id(hass, unique_id, platform))
+        assert entity.disabled_by is er.RegistryEntryDisabler.INTEGRATION
     assert hass.states.get("sensor.e_on_next_electricity_meter_current_rate") is not None
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     assert not [
@@ -264,9 +285,12 @@ async def test_upgrade_moves_entities_and_removes_energy_device(hass: HomeAssist
     assert _meter_device(hass, "electricity").via_device_id is None
 
 
-async def test_meter_device_details(hass: HomeAssistant) -> None:
-    """Each meter device shows its make, SMETS version, model code, firmware and serial."""
-    await _setup(hass, FakeKraken())
+async def test_meter_devices_and_diagnostics(
+    hass: HomeAssistant, entity_registry_enabled_by_default
+) -> None:
+    """Each meter is a device with its make, model and firmware; diagnostics hang off it."""
+    fake = FakeKraken()
+    await _setup(hass, fake)
 
     elec = _meter_device(hass, "electricity")
     assert (elec.manufacturer, elec.model, elec.model_id, elec.sw_version, elec.serial_number) == (
@@ -274,8 +298,31 @@ async def test_meter_device_details(hass: HomeAssistant) -> None:
     )
     assert _meter_device(hass, "gas").sw_version == "50607080"
 
+    status = hass.states.get(_entity_id(hass, f"{ACCOUNT}_electricity_meter_status"))
+    assert status.state == "commissioned"
+    assert status.attributes["smets_version"] == "SMETS2"
+    assert status.attributes["payment_mode"] == "credit"
+    assert status.attributes["network_devices"][0] == {
+        "type": "CAD", "status": "not_applicable", "manufacturer": "Kraken Technologies Ltd",
+        "model": "CADLite", "firmware": None,
+    }
+    gas_status = hass.states.get(_entity_id(hass, f"{ACCOUNT}_gas_meter_status"))
+    assert gas_status.state == "commissioned"
+    assert "network_devices" not in gas_status.attributes
 
-async def test_daily_refresh_updates_device(hass: HomeAssistant) -> None:
+    frequency = hass.states.get(_entity_id(hass, f"{ACCOUNT}_electricity_meter_data_frequency"))
+    assert frequency.state == "half_hourly"
+
+    cad = hass.states.get(
+        _entity_id(hass, f"{ACCOUNT}_electricity_meter_consumer_access_device", "binary_sensor")
+    )
+    assert cad.state == "on"
+    assert cad.attributes["model"] == "CADLite"
+    mpan = hass.states.get(_entity_id(hass, f"{ACCOUNT}_electricity_meter_point"))
+    assert mpan.state == "1200000000001"
+
+
+async def test_daily_refresh_without_entities(hass: HomeAssistant) -> None:
     """A firmware update shows on the device without a restart, with no entity listening."""
     fake = FakeKraken()
     await _setup(hass, fake)
@@ -295,8 +342,37 @@ async def test_daily_refresh_updates_device(hass: HomeAssistant) -> None:
     assert _meter_device(hass, "electricity").sw_version == "10203041"
 
 
-async def test_meter_info_failure_does_not_block_setup(hass: HomeAssistant) -> None:
-    """If the meter query fails, setup carries on and the details arrive on the next refresh."""
+async def test_daily_refresh_updates_device(
+    hass: HomeAssistant, entity_registry_enabled_by_default
+) -> None:
+    """A firmware update shows on the device without a restart; a CAD unpairing turns off."""
+    fake = FakeKraken()
+    await _setup(hass, fake)
+    calls = fake.meter_info_calls
+
+    point = fake.meter_info["account"]["properties"][0]["electricityMeterPoints"][0]
+    smart = point["meters"][0]["smartDevices"][0]
+    smart["firmwareVersion"] = "10203041"
+    smart["deviceNetwork"]["smartDevices"] = smart["deviceNetwork"]["smartDevices"][1:]
+
+    with _patch(fake):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=1))
+        await hass.async_block_till_done()
+        assert fake.meter_info_calls == calls  # not polled hourly
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=25))
+        await hass.async_block_till_done()
+
+    assert fake.meter_info_calls == calls + 1
+    assert _meter_device(hass, "electricity").sw_version == "10203041"
+    cad = _entity_id(hass, f"{ACCOUNT}_electricity_meter_consumer_access_device", "binary_sensor")
+    assert hass.states.get(cad).state == "off"
+    assert hass.states.get(cad).attributes.get("model") is None
+
+
+async def test_meter_info_failure_does_not_block_setup(
+    hass: HomeAssistant, entity_registry_enabled_by_default
+) -> None:
+    """If the meter query fails, setup carries on and the diagnostics are unavailable."""
     from homeassistant.helpers.update_coordinator import UpdateFailed
 
     fake = FakeKraken()
@@ -304,11 +380,16 @@ async def test_meter_info_failure_does_not_block_setup(hass: HomeAssistant) -> N
     entry = await _setup(hass, fake)
 
     assert entry.state.value == "loaded"
-    assert _meter_device(hass, "electricity").manufacturer is None
+    # Entities still exist for the supplied fuels, so they recover on the next poll
+    status = _entity_id(hass, f"{ACCOUNT}_electricity_meter_status")
+    assert hass.states.get(status).state == "unavailable"
+    assert hass.states.get(_entity_id(hass, f"{ACCOUNT}_electricity_meter_data_frequency")).state == "unavailable"
+    # Live data still works
     assert hass.states.get("sensor.e_on_next_electricity_meter_current_rate") is not None
 
     fake.meter_info = copy.deepcopy(METER_INFO)
     with _patch(fake):
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=25))
         await hass.async_block_till_done()
+    assert hass.states.get(status).state == "commissioned"
     assert _meter_device(hass, "electricity").manufacturer == "Landis and Gyr"

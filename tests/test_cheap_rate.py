@@ -186,6 +186,7 @@ def _setup_data(tariff):
         ),
         consumption=SimpleNamespace(fuels=[]),
         history=None,
+        meter_info=None,
     )
 
 

@@ -13,9 +13,13 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+)
 
-from .const import DOMAIN
+from .const import ATTRIBUTION, DOMAIN
 from .coordinator import EonNextEVCoordinator
 from .energy import FUELS, EonNextTariffCoordinator, meter_identifier
 
@@ -183,6 +187,12 @@ def parse_meter_info(data: dict[str, Any]) -> MeterInfo:
     return info
 
 
+def meter_fuels(coordinator: EonNextMeterInfoCoordinator, supplied: list[str]) -> list[str]:
+    """Fuels to create meter entities for: the meters found, else the fuels supplied."""
+    found = list(coordinator.data.meters) if coordinator.data else []
+    return found or list(supplied)
+
+
 class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
     """Fetches the smart meters' details once a day."""
 
@@ -250,3 +260,28 @@ class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
             if any(getattr(device, k) != v for k, v in details.items()):
                 registry.async_update_device(device.id, **details)
 
+
+class EonNextMeterEntity(CoordinatorEntity[EonNextMeterInfoCoordinator]):
+    """A diagnostic entity on one fuel's meter device, disabled by default."""
+
+    _attr_attribution = ATTRIBUTION
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator, fuel: str, key: str) -> None:
+        """Initialise the entity."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_meter_{key}"
+        self._attr_device_info = coordinator.tariffs.meter_device_info(fuel)
+
+    @property
+    def meter(self) -> MeterDetails | None:
+        """This fuel's meter, if E.ON Next reported one."""
+        return (self.coordinator.data.meters if self.coordinator.data else {}).get(self.fuel)
+
+    @property
+    def available(self) -> bool:
+        """Unavailable if the meter is no longer reported."""
+        return super().available and self.meter is not None
