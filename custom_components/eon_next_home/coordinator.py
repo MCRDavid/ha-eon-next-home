@@ -146,6 +146,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # writes still in progress.
         self._prefs_version = 0
         self._prefs_writing = 0
+        # Writes read E.ON's values, change one or both and send them back, so
+        # two overlapping writes would each send back the other's stale value.
+        # One at a time, from the fresh read to the read-back.
+        self._prefs_lock = asyncio.Lock()
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -251,6 +255,13 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if target_soc is None and ready_by is None:
             raise HomeAssistantError("Give a target charge, a ready-by time or both")
+        async with self._prefs_lock:
+            return await self._async_write_preferences(target_soc, ready_by, announce)
+
+    async def _async_write_preferences(
+        self, target_soc: int | None, ready_by: str | None, announce: bool
+    ) -> dict[str, Any]:
+        """async_set_charge_preferences, for a caller already holding _prefs_lock."""
         self._prefs_version += 1
         self._prefs_writing += 1
         try:
@@ -269,10 +280,41 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             await self.async_set_preferences(ready_by, target_soc)
             return await self._async_confirm_preferences(
-                ready_by, target_soc, previous, announce
+                ready_by, target_soc, ev.get("id"), previous, announce
             )
         finally:
             self._prefs_writing -= 1
+
+    async def async_replan(self) -> dict[str, Any]:
+        """Ask E.ON to plan the charging again.
+
+        E.ON re-plans whenever the preferences change, so the target charge is
+        moved 5% and put straight back: the same thing that works by hand in the
+        E.ON Next app when its plan doesn't line up with the ready-by time. The
+        net result is no change, so no preferences_changed event is fired.
+        """
+        # Both writes are made in one turn, so no other write can read the
+        # nudged target in between and send it back as the real one
+        async with self._prefs_lock:
+            current = describe_preferences(
+                _schedules_of(_ev_device(await self._async_read_preferences()))
+            )
+            # Nothing to re-plan: writing defaults would create settings the
+            # owner never chose
+            if current["target_charge"] is None or current["ready_by"] is None:
+                raise HomeAssistantError("E.ON Next holds no charging preferences to re-plan")
+            target = current["target_charge"]
+            nudge = target - 5 if target - 5 >= 10 else target + 5
+            # Only the target is given: each write keeps the ready-by time E.ON holds
+            await self._async_write_preferences(nudge, None, False)  # pragma: no mutate: None and False are both falsy
+            try:
+                result = await self._async_write_preferences(target, None, False)  # pragma: no mutate: None and False are both falsy
+            except HomeAssistantError as err:
+                raise HomeAssistantError(
+                    f"E.ON Next may have been left at {nudge}% while re-planning: {err}"
+                ) from err
+        await self.async_request_refresh()
+        return result
 
     async def _async_read_preferences(self) -> dict[str, Any]:
         """The account's devices with their preferences, as E.ON holds them now."""
@@ -284,10 +326,15 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self,
         ready_by: str,
         target_soc: int,
+        device_id: str | None,
         previous: list[dict[str, Any]],
         announce: bool,
     ) -> dict[str, Any]:
-        """Read back what was just written; show it, announce it, or raise."""
+        """Read back what was just written; show it, announce it, or raise.
+
+        device_id and previous are the car and preferences E.ON held just
+        before the write.
+        """
         expected = normalise_schedules(
             [{"dayOfWeek": d, "time": ready_by, "max": target_soc} for d in (*WEEKDAYS, *WEEKEND)]
         )
@@ -303,6 +350,17 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._show_schedules(ev.get("id"), schedules)
         held = describe_preferences(schedules)
         if normalise_schedules(schedules) != expected:
+            # E.ON took the write and then put something else in its place (its
+            # own default, say). Nobody in Home Assistant chose that, and as it's
+            # already shown the next poll won't see it change, so it's reported
+            # now - unless E.ON simply ignored the write and nothing changed.
+            if (
+                announce
+                and ev.get("id") == device_id
+                and normalise_schedules(schedules)
+                and normalise_schedules(schedules) != normalise_schedules(previous)
+            ):
+                self._fire_preferences_changed("outside_home_assistant", previous, schedules, ev)
             raise HomeAssistantError(
                 f"E.ON Next accepted {target_soc}% by {ready_by} but still shows "
                 f"{_describe_for_humans(held)}"

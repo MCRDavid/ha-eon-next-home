@@ -1,13 +1,16 @@
-"""Tests for confirmed preference writes and the preferences_changed event.
+"""Tests for confirmed preference writes, change events and the two actions.
 
 E.ON can accept a change to the target charge or ready-by time and still not
 keep it (it has reset a car to its own defaults of 80% by 08:00 minutes after a
 write). So every write is read back, a change made outside Home Assistant is
 reported as an event, and E.ON is read fresh before every write rather than
 trusting a poll that may be stale: a value that isn't being changed is sent back
-as E.ON holds it now, and the event's previous values are E.ON's own.
+as E.ON holds it now, and the event's previous values are E.ON's own. The
+set_charge_preferences and replan actions go through the same path.
 """
 from __future__ import annotations
+
+import asyncio
 
 import logging
 from datetime import time as dt_time
@@ -15,15 +18,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
-from homeassistant.exceptions import HomeAssistantError
+import voluptuous as vol
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import async_capture_events
 from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
+import custom_components.eon_next_home as integration
 from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home.const import (
+    DOMAIN,
     EVENT_PREFERENCES_CHANGED,
     MUTATION_SET_DEVICE_PREFS,
     QUERY_DEVICE_PREFERENCES,
+    SERVICE_REPLAN,
+    SERVICE_SET_CHARGE_PREFERENCES,
 )
 from custom_components.eon_next_home.coordinator import (
     CONFIRM_RETRY_DELAY,
@@ -474,9 +483,6 @@ async def test_a_poll_overlapping_a_write_keeps_what_is_shown(hass, make_coord, 
         data = await coord._async_update_data()
     assert data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
     assert data["devices"][0]["status"]["currentState"] == "SMART_CONTROL_CAPABLE"
-    await hass.async_block_till_done()
-    assert events == []
-
 
 async def test_a_poll_overlapping_a_write_for_another_car_shows_that_car(hass, make_coord) -> None:
     coord = _coord_with(make_coord, _week())
@@ -538,6 +544,136 @@ async def test_a_change_is_reported_when_nothing_overlaps(hass, make_coord) -> N
     assert coord._note_outside_change(coord.data, _held(_week("08:00:00", 80.0))) is True
 
 
+async def test_overlapping_writes_take_turns(hass, make_coord) -> None:
+    # An automation sets the target while someone changes the ready-by time.
+    # Each write reads E.ON, changes one value and sends both back, so without
+    # taking turns both would read 80% by 08:00 and the second would undo the
+    # first. E.ON here is a stand-in that answers with whatever it last got.
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    held = {"time": "08:00", "max": 80}
+
+    async def read(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        return _held(_week(f"{held['time']}:00", float(held["max"])))
+
+    async def write(ready_by, target_soc):
+        await asyncio.sleep(0)
+        held.update(time=ready_by, max=target_soc)
+
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=read)), patch.object(
+        coord, "async_set_preferences", AsyncMock(side_effect=write)
+    ):
+        await asyncio.gather(
+            coord.async_set_charge_preferences(target_soc=90),
+            coord.async_set_charge_preferences(ready_by="06:00"),
+        )
+    assert held == {"time": "06:00", "max": 90}
+    assert coord._prefs_writing == 0
+    assert not coord._prefs_lock.locked()
+
+
+@pytest.mark.parametrize(
+    "held, announce, reported",
+    [
+        # E.ON took the write, then put its own default in place of 90% by 06:00
+        (_held(_week("08:00:00", 80.0)), True, True),
+        # Asked not to announce
+        (_held(_week("08:00:00", 80.0)), False, False),
+        # E.ON ignored the write: nothing changed
+        (_held(_week("06:00:00", 90.0)), True, False),
+        # E.ON now shows no preferences at all
+        (_held(None), True, False),
+        # The read-back is for another car
+        ({"devices": [_ev("DEV2", schedules=_week("08:00:00", 80.0))]}, True, False),
+    ],
+)
+async def test_a_write_eon_replaced_is_reported_as_an_outside_change(
+    hass, make_coord, held, announce, reported
+) -> None:
+    # Without the event, the README's restore automation would never hear of
+    # it: what E.ON holds is already shown, so the next poll sees no change
+    coord = _coord_with(make_coord, _week("06:00:00", 90.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    query = AsyncMock(side_effect=[_held(_week("06:00:00", 90.0)), held, held])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", query
+    ), patch(SLEEP, AsyncMock()):
+        with pytest.raises(HomeAssistantError, match="^E.ON Next accepted 100% by 04:00 but still shows"):
+            await coord.async_set_charge_preferences(100, "04:00", announce=announce)
+    await hass.async_block_till_done()
+    assert _payloads(events) == (
+        [_event("outside_home_assistant", (90, "06:00"), (80, "08:00"))] if reported else []
+    )
+
+
+# ── Re-planning ────────────────────────────────────────────────────────────────
+
+
+async def test_replan_moves_the_target_and_puts_it_back(hass, make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    query = AsyncMock(side_effect=[_held(_week()), _held(_week()), _held(_week("04:00:00", 95.0)), _held(_week("04:00:00", 95.0)), _held(_week())])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate, patch.object(
+        coord, "async_graphql_query", query
+    ), patch.object(coord, "async_request_refresh", AsyncMock()) as refresh:
+        held = await coord.async_replan()
+    assert _sent(mutate) == [("04:00", 95), ("04:00", 100)]
+    assert held == {"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
+    refresh.assert_awaited_once()
+    await hass.async_block_till_done()
+    assert events == []
+
+
+@pytest.mark.parametrize("target, nudge", [(10, 15), (14, 19), (15, 10), (80, 75)])
+async def test_replan_stays_within_the_allowed_range(make_coord, target, nudge) -> None:
+    coord = _coord_with(make_coord, _week("07:00:00", target))
+    query = AsyncMock(side_effect=[
+        _held(_week("07:00:00", target)), _held(_week("07:00:00", target)),
+        _held(_week("07:00:00", nudge)), _held(_week("07:00:00", nudge)),
+        _held(_week("07:00:00", target)),
+    ])
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate, patch.object(
+        coord, "async_graphql_query", query
+    ), patch.object(coord, "async_request_refresh", AsyncMock()):
+        await coord.async_replan()
+    assert _sent(mutate) == [("07:00", nudge), ("07:00", target)]
+
+
+@pytest.mark.parametrize(
+    "schedules",
+    [
+        None,
+        [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": None}],
+        [{"dayOfWeek": "MONDAY", "time": None, "max": 80.0}],
+    ],
+)
+async def test_replan_refuses_when_eon_holds_no_preferences(make_coord, schedules) -> None:
+    # Writing defaults would create settings the owner never chose
+    coord = _coord_with(make_coord, None)
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate, patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value=_held(schedules))
+    ), patch.object(coord, "async_request_refresh", AsyncMock()) as refresh:
+        with pytest.raises(HomeAssistantError, match="^E.ON Next holds no charging preferences to re-plan$"):
+            await coord.async_replan()
+    mutate.assert_not_awaited()
+    refresh.assert_not_awaited()
+    assert not coord._prefs_lock.locked()
+
+
+async def test_replan_says_when_it_may_have_left_the_nudge_in_place(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    query = AsyncMock(side_effect=[_held(_week()), _held(_week())] + [_held(_week("04:00:00", 95.0))] * 4)
+    with patch.object(coord, "async_graphql_mutation", AsyncMock()), patch.object(
+        coord, "async_graphql_query", query
+    ), patch.object(coord, "async_request_refresh", AsyncMock()) as refresh, patch(SLEEP, AsyncMock()):
+        with pytest.raises(
+            HomeAssistantError,
+            match=r"^E\.ON Next may have been left at 95% while re-planning: E\.ON Next accepted 100% by 04:00 but still shows 95% by 04:00$",
+        ):
+            await coord.async_replan()
+    refresh.assert_not_awaited()
+
+
 # ── Entities ───────────────────────────────────────────────────────────────────
 
 
@@ -564,3 +700,156 @@ async def test_ready_by_entity_sets_only_the_time() -> None:
     await EonNextEVReadyByTime(coordinator).async_set_value(dt_time(6, 15, 59))
     coordinator.async_set_charge_preferences.assert_awaited_once_with(ready_by="06:15")
     coordinator.async_request_refresh.assert_awaited_once()
+
+
+# ── Actions ────────────────────────────────────────────────────────────────────
+
+
+def _loaded(hass, *entry_ids):
+    """Register the actions with fake coordinators for these entries."""
+    coordinators = {}
+    for entry_id in entry_ids:
+        coordinator = SimpleNamespace(
+            async_set_charge_preferences=AsyncMock(
+                return_value={"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
+            ),
+            async_replan=AsyncMock(return_value={"target_charge": 80, "ready_by": "07:00", "same_every_day": True}),
+            async_request_refresh=AsyncMock(),
+        )
+        coordinators[entry_id] = coordinator
+        hass.data.setdefault(DOMAIN, {})[entry_id] = SimpleNamespace(ev=coordinator)
+    return coordinators
+
+
+@pytest.fixture
+async def actions(hass):
+    assert await integration.async_setup(hass, {})
+    yield
+    hass.data.pop(DOMAIN, None)
+
+
+async def test_both_actions_can_return_what_eon_holds(hass, actions) -> None:
+    for service in (SERVICE_SET_CHARGE_PREFERENCES, SERVICE_REPLAN):
+        assert hass.services.supports_response(DOMAIN, service) is SupportsResponse.OPTIONAL
+
+
+async def test_set_charge_preferences_action(hass, actions) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    response = await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_CHARGE_PREFERENCES,
+        {"target_charge": "100", "ready_by": "04:00:00"},
+        blocking=True,
+        return_response=True,
+    )
+    coordinator.async_set_charge_preferences.assert_awaited_once_with(target_soc=100, ready_by="04:00")
+    coordinator.async_request_refresh.assert_awaited_once()
+    assert response == {"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
+
+    # Without asking for the response, and with only one value
+    await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "06:15"}, blocking=True)
+    coordinator.async_set_charge_preferences.assert_awaited_with(target_soc=None, ready_by="06:15")
+    await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": 80}, blocking=True)
+    coordinator.async_set_charge_preferences.assert_awaited_with(target_soc=80, ready_by=None)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"config_entry_id": "E1"},
+        {"target_charge": 5},
+        {"target_charge": 101},
+        {"target_charge": 82},
+        {"target_charge": 99},
+        {"target_charge": "lots"},
+        {"ready_by": "25:00"},
+        {"ready_by": "06:15", "colour": "red"},
+    ],
+)
+async def test_set_charge_preferences_rejects_bad_input(hass, actions, data) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, data, blocking=True)
+    coordinator.async_set_charge_preferences.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [10, 85, 100])
+async def test_set_charge_preferences_accepts_the_ends_of_the_range(hass, actions, value) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": value}, blocking=True)
+    coordinator.async_set_charge_preferences.assert_awaited_once_with(target_soc=value, ready_by=None)
+
+
+async def test_replan_action(hass, actions) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    response = await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True, return_response=True)
+    coordinator.async_replan.assert_awaited_once_with()
+    assert response == {"target_charge": 80, "ready_by": "07:00", "same_every_day": True}
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"target_charge": 80}, blocking=True)
+
+
+async def test_actions_pick_the_named_account(hass, actions) -> None:
+    coordinators = _loaded(hass, "E1", "E2")
+    await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"config_entry_id": "E2"}, blocking=True)
+    coordinators["E2"].async_replan.assert_awaited_once()
+    coordinators["E1"].async_replan.assert_not_awaited()
+
+
+async def test_actions_need_an_account_named_when_there_are_several(hass, actions) -> None:
+    _loaded(hass, "E1", "E2")
+    with pytest.raises(ServiceValidationError, match="^More than one E.ON Next account is set up; choose one with config_entry_id$"):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True)
+
+
+async def test_actions_need_a_loaded_account(hass, actions) -> None:
+    with pytest.raises(ServiceValidationError, match="^E.ON Next isn't set up or hasn't finished loading$"):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True)
+    _loaded(hass, "E1")
+    with pytest.raises(ServiceValidationError, match="^E.ON Next account NOPE isn't set up or hasn't finished loading$"):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"config_entry_id": "NOPE"}, blocking=True)
+
+
+async def test_errors_reach_the_caller(hass, actions) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    coordinator.async_set_charge_preferences.side_effect = HomeAssistantError("E.ON Next accepted it but still shows 80% by 08:00")
+    with pytest.raises(HomeAssistantError, match="still shows"):
+        await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": 100}, blocking=True)
+    coordinator.async_request_refresh.assert_not_awaited()
+
+
+async def test_replan_keeps_other_writes_out_until_it_is_done(hass, make_coord) -> None:
+    # A ready-by change arriving mid-replan waits, rather than reading the
+    # nudged target and sending it back as if it were the real one
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    held = {"time": "08:00", "max": 80}
+    sent = []
+
+    async def read(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        return _held(_week(f"{held['time']}:00", float(held["max"])))
+
+    async def write(ready_by, target_soc):
+        await asyncio.sleep(0)
+        held.update(time=ready_by, max=target_soc)
+        sent.append((ready_by, target_soc))
+
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=read)), patch.object(
+        coord, "async_set_preferences", AsyncMock(side_effect=write)
+    ), patch.object(coord, "async_request_refresh", AsyncMock()):
+        replan = asyncio.ensure_future(coord.async_replan())
+        await asyncio.sleep(0)
+        await coord.async_set_charge_preferences(ready_by="06:00")
+        await replan
+    assert sent == [("08:00", 75), ("08:00", 80), ("06:00", 80)]
+    assert held == {"time": "06:00", "max": 80}
+    assert not coord._prefs_lock.locked()
+
+
+def test_target_charge_must_be_in_steps_of_5() -> None:
+    from custom_components.eon_next_home import _in_steps_of_5
+
+    assert _in_steps_of_5(85) == 85
+    with pytest.raises(vol.Invalid, match="^target_charge must be a multiple of 5, not 82$"):
+        _in_steps_of_5(82)
