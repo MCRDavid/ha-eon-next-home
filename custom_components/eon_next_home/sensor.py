@@ -13,8 +13,9 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfVolume
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -30,6 +31,7 @@ from .energy import (
 )
 from .energy_entity import EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
+from .meter_readings import EonNextMeterReadingCoordinator, MeterReading
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -189,6 +191,10 @@ async def async_setup_entry(
             EonNextStandingChargeSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
         ]
+        if data.meter_readings is not None:
+            entities.append(
+                EonNextMeterReadingSensor(data.meter_readings, fuel, data.tariffs.device_info)
+            )
     async_add_entities(entities)
 
 
@@ -323,6 +329,73 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
     def native_value(self) -> datetime | None:
         """Return when the latest reading ends."""
         return (self.coordinator.data or {}).get(self.fuel)
+
+
+class EonNextMeterReadingSensor(
+    CoordinatorEntity[EonNextMeterReadingCoordinator], SensorEntity
+):
+    """The latest register reading E.ON Next holds for the meter.
+
+    This is the cumulative total on the meter's display, as on the bill. Reads
+    are daily at best and often further apart, so it has no state class: it
+    is for checking against the meter, and isn't offered as an Energy
+    dashboard source (the imported statistics already are).
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_suggested_display_precision = 1
+
+    def __init__(
+        self,
+        coordinator: EonNextMeterReadingCoordinator,
+        fuel: str,
+        device_info: DeviceInfo,
+    ) -> None:
+        """Initialise the sensor (on the energy device, beside the tariffs)."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"{fuel.capitalize()} Meter Reading"
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_meter_reading"
+        self._attr_device_info = device_info
+        self._attr_icon = "mdi:meter-gas" if fuel == "gas" else "mdi:meter-electric"
+
+    @property
+    def reading(self) -> MeterReading | None:
+        """The fuel's latest reading."""
+        return (self.coordinator.data or {}).get(self.fuel)
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the register total."""
+        return self.reading.value if self.reading else None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """kWh for electricity; the meter's own unit (usually m³) for gas."""
+        if self.fuel == "electricity":
+            return UnitOfEnergy.KILO_WATT_HOUR
+        return self.reading.unit if self.reading else UnitOfVolume.CUBIC_METERS
+
+    @property
+    def device_class(self) -> SensorDeviceClass | None:
+        """Energy or gas, unless the gas meter reports a unit HA doesn't know."""
+        if self.fuel == "electricity":
+            return SensorDeviceClass.ENERGY
+        return SensorDeviceClass.GAS if self.native_unit_of_measurement else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """When the reading was taken, where it came from, and each register."""
+        reading = self.reading
+        if not reading:
+            return None
+        return {
+            "read_at": reading.read_at.isoformat(),
+            "source": reading.source,
+            "reading_source": reading.reading_source,
+            "registers": reading.registers,
+        }
 
 
 class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):

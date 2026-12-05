@@ -56,6 +56,7 @@ from .coordinator import EonNextEVCoordinator
 
 if TYPE_CHECKING:
     from .history import EonNextChargingHistoryCoordinator
+    from .meter_readings import EonNextMeterReadingCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +73,8 @@ class EonNextData:
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+    # Latest meter register readings (meter_readings.py)
+    meter_readings: EonNextMeterReadingCoordinator | None = None
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────
