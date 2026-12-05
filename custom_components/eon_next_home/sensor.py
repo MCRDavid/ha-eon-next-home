@@ -13,7 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -30,6 +30,7 @@ from .energy import (
 )
 from .energy_entity import EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
+from .meter_reading import EonNextMeterReadingCoordinator, MeterRegister
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -189,6 +190,8 @@ async def async_setup_entry(
             EonNextStandingChargeSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
         ]
+        if data.meter_readings is not None:
+            entities.append(EonNextMeterReadingSensor(data.meter_readings, fuel))
     async_add_entities(entities)
 
 
@@ -323,6 +326,66 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
     def native_value(self) -> datetime | None:
         """Return when the latest reading ends."""
         return (self.coordinator.data or {}).get(self.fuel)
+
+
+class EonNextMeterReadingSensor(
+    CoordinatorEntity[EonNextMeterReadingCoordinator], SensorEntity
+):
+    """What the meter's display reads: kWh for electricity, m³ for gas.
+
+    The latest billing read plus the usage the smart meter has reported since,
+    so it is as up to date as the consumption data (usually 1-2 days behind).
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 3
+
+    def __init__(self, coordinator: EonNextMeterReadingCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"{fuel.capitalize()} Meter Reading"
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_meter_reading"
+        self._attr_device_info = coordinator.device_info
+        if fuel == "gas":
+            self._attr_device_class = SensorDeviceClass.GAS
+            self._attr_native_unit_of_measurement = UnitOfVolume.CUBIC_METERS
+            self._attr_icon = "mdi:meter-gas"
+        else:
+            self._attr_device_class = SensorDeviceClass.ENERGY
+            self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+            self._attr_icon = "mdi:meter-electric"
+
+    @property
+    def register(self) -> MeterRegister | None:
+        """The fuel's worked-out meter reading."""
+        return (self.coordinator.data or {}).get(self.fuel)
+
+    @property
+    def available(self) -> bool:
+        """Unavailable when there is no billing read to start from."""
+        return super().available and self.register is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the meter reading."""
+        return self.register.value if self.register else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The billing read it starts from and how far the usage since goes."""
+        register = self.register
+        if not register:
+            return None
+        return {
+            "last_meter_read": register.read_value,
+            "last_meter_read_at": register.read_at.isoformat(),
+            "last_meter_read_source": register.read_source,
+            "usage_since_read": register.usage_since_read,
+            "usage_up_to": register.usage_up_to.isoformat() if register.usage_up_to else None,
+        }
 
 
 class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):

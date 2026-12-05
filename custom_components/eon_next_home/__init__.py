@@ -12,6 +12,7 @@ from .const import DOMAIN
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
 from .history import EonNextChargingHistoryCoordinator
+from .meter_reading import EonNextMeterReadingCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,8 +61,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, history.async_refresh(), f"{DOMAIN}_charging_history"
     )
 
+    # Meter readings follow the same daily data, so they don't hold up setup either
+    meter_readings = EonNextMeterReadingCoordinator(hass, coordinator, tariffs)
+    entry.async_create_background_task(
+        hass, meter_readings.async_refresh(), f"{DOMAIN}_meter_readings"
+    )
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
-        ev=coordinator, tariffs=tariffs, consumption=consumption, history=history
+        ev=coordinator,
+        tariffs=tariffs,
+        consumption=consumption,
+        history=history,
+        meter_readings=meter_readings,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

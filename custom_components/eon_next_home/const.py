@@ -228,6 +228,98 @@ MEASUREMENT_FILTERS = {
     "gas": {"gasFilters": {"readingFrequencyType": "THIRTY_MIN_INTERVAL"}},
 }
 
+# ── Meter register readings ─────────────────────────────────────────────────────
+# electricityMeterReadings/gasMeterReadings (the website's readings history) only
+# hold billing reads: opening, closing, periodic and customer-submitted. The
+# smart meter's own daily register reads (supplyPoint.readings ACCUMULATION) are
+# not usable on E.ON Next because most come back exactly doubled. So the meter
+# reading sensor is the latest billing read plus the consumption recorded since,
+# in the meter's own units (kWh for electricity, m³ for gas).
+METER_READING_SCAN_INTERVAL = 6 * 60  # minutes; new data arrives once a day
+# Kraken caps connection pages; a page of days covers over three months
+SUPPLY_POINT_READINGS_PAGE_SIZE = 100
+SUPPLY_POINT_MARKETS = {"electricity": "GBR_ELECTRICITY", "gas": "GBR_GAS"}
+# supplyPoint.readings units for each meter unit this sensor supports
+SUPPLY_POINT_UNITS = {"kWh": "KILOWATT_HOURS", "m³": "METERS_CUBED"}
+
+QUERY_METERS = """
+query GetMeters($accountNumber: String!) {
+  account(accountNumber: $accountNumber) {
+    properties {
+      electricityMeterPoints {
+        mpan
+        direction
+        meters(includeInactive: false) { id consumptionUnits }
+      }
+      gasMeterPoints {
+        mprn
+        meters(includeInactive: false) { id consumptionUnits }
+      }
+    }
+  }
+}
+"""
+
+_METER_READINGS_FIELDS = """
+    edges {
+      node {
+        readAt
+        source
+        registers { name value isQuarantined }
+      }
+    }
+"""
+
+# Newest first. A few rows, so a quarantined (disputed) latest read can be skipped
+QUERY_METER_READINGS = {
+    "electricity": f"""
+query GetElectricityMeterReadings($accountNumber: String!, $meterId: String!) {{
+  electricityMeterReadings(accountNumber: $accountNumber, meterId: $meterId, first: 5) {{
+{_METER_READINGS_FIELDS}
+  }}
+}}
+""",
+    "gas": f"""
+query GetGasMeterReadings($accountNumber: String!, $meterId: String!) {{
+  gasMeterReadings(accountNumber: $accountNumber, meterId: $meterId, first: 5) {{
+{_METER_READINGS_FIELDS}
+  }}
+}}
+""",
+}
+
+# Consumption per day in the meter's own units (gas in m³, not kWh). A range
+# that starts part-way through a day comes back with that day cut short at
+# the start, so starting at the billing read's time counts only usage after it.
+QUERY_SUPPLY_POINT_USAGE = """
+query GetSupplyPointUsage(
+  $identifier: String!, $marketName: String!, $startAt: DateTime!, $endAt: DateTime!,
+  $first: Int!, $after: String
+) {
+  supplyPoint(externalIdentifier: $identifier, marketName: $marketName) {
+    readings(
+      startAt: $startAt, endAt: $endAt, readingType: INTERVAL,
+      timeGranularity: DAY, timezone: "Europe/London"
+    ) {
+      importReadings(first: $first, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            value
+            units
+            intervalStart
+            intervalEnd
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
 # Writes the EV's charging preferences (replaces setVehicleChargePreferences, whose
 # removal date has passed). Takes one schedule per day of the week, and Kraken
 # rejects a write whose days differ, so every day gets the same values.

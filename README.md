@@ -54,7 +54,10 @@ Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT includ
 | Electricity Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
 | Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
 | Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
-| Gas Current Rate / Standing Charge / Readings Up To | As above, for gas (only if you have gas with E.ON Next) | — |
+| Electricity Meter Reading | What your meter's display reads (kWh): your latest meter reading on E.ON Next plus the usage recorded since, so it's 1–2 days behind like the usage data. Attributes `last_meter_read`, `last_meter_read_at`, `last_meter_read_source`, `usage_since_read` and `usage_up_to`. Updated every 6 hours | — |
+| Gas Current Rate / Standing Charge / Readings Up To / Meter Reading | As above, for gas (only if you have gas with E.ON Next). The gas meter reading is in m³ | — |
+
+The meter readings are for checking against your meter and for submitting reads. E.ON Next only keeps billing reads (for example your opening read, or one you submit), so between those the reading is worked out from your smart meter's usage. If your last read was one you typed in, it's off by however much you rounded it. Meters with more than one register (day/night) and imperial gas meters aren't supported. For the Energy dashboard, use the imported statistics above rather than these sensors: they put usage in the half-hour it happened, whereas a sensor that jumps once a day would put a whole day's usage in one hour.
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
@@ -153,7 +156,7 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 ## How it works
 
 - All reads and writes use the **Kraken GraphQL API** (`api.eonnext-kraken.energy`) — the same endpoint E.ON Next's app backend is built on
-- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
+- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, usage once a day and the meter reading sensors every 6 hours
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
 - Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setVehicleChargePreferences` mutation
