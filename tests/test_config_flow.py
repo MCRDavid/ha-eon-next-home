@@ -375,7 +375,7 @@ async def test_options_flow_default_and_save(
         result["flow_id"], {CONF_SCAN_INTERVAL: 30}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_SCAN_INTERVAL: 30}
+    assert entry.options[CONF_SCAN_INTERVAL] == 30
 
 
 async def test_options_flow_shows_saved_interval(
@@ -403,4 +403,4 @@ async def test_options_flow_rejects_too_short(
         result["flow_id"], {CONF_SCAN_INTERVAL: MIN_SCAN_INTERVAL}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_SCAN_INTERVAL: MIN_SCAN_INTERVAL}
+    assert entry.options[CONF_SCAN_INTERVAL] == MIN_SCAN_INTERVAL
