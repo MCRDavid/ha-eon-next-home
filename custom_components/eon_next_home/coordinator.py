@@ -144,6 +144,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # writes still in progress.
         self._prefs_version = 0
         self._prefs_writing = 0
+        # Writes read E.ON's values, change one or both and send them back, so
+        # two overlapping writes would each send back the other's stale value.
+        # One at a time, from the fresh read to the read-back.
+        self._prefs_lock = asyncio.Lock()
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -244,6 +248,13 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if target_soc is None and ready_by is None:
             raise HomeAssistantError("Give a target charge, a ready-by time or both")
+        async with self._prefs_lock:
+            return await self._async_write_preferences(target_soc, ready_by, announce)
+
+    async def _async_write_preferences(
+        self, target_soc: int | None, ready_by: str | None, announce: bool
+    ) -> dict[str, Any]:
+        """async_set_charge_preferences, for a caller already holding _prefs_lock."""
         self._prefs_version += 1
         self._prefs_writing += 1
         try:

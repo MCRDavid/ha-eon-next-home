@@ -9,6 +9,8 @@ as E.ON holds it now, and the event's previous values are E.ON's own.
 """
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from datetime import time as dt_time
 from types import SimpleNamespace
@@ -537,6 +539,34 @@ async def test_a_change_is_reported_when_nothing_overlaps(hass, make_coord) -> N
     assert coord._prefs_version == 0
     assert coord._prefs_writing == 0
     assert coord._note_outside_change(coord.data, _held(_week("08:00:00", 80.0))) is True
+
+
+async def test_overlapping_writes_take_turns(hass, make_coord) -> None:
+    # An automation sets the target while someone changes the ready-by time.
+    # Each write reads E.ON, changes one value and sends both back, so without
+    # taking turns both would read 80% by 08:00 and the second would undo the
+    # first. E.ON here is a stand-in that answers with whatever it last got.
+    coord = _coord_with(make_coord, _week("08:00:00", 80.0))
+    held = {"time": "08:00", "max": 80}
+
+    async def read(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        return _held(_week(f"{held['time']}:00", float(held["max"])))
+
+    async def write(ready_by, target_soc):
+        await asyncio.sleep(0)
+        held.update(time=ready_by, max=target_soc)
+
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=read)), patch.object(
+        coord, "async_set_preferences", AsyncMock(side_effect=write)
+    ):
+        await asyncio.gather(
+            coord.async_set_charge_preferences(target_soc=90),
+            coord.async_set_charge_preferences(ready_by="06:00"),
+        )
+    assert held == {"time": "06:00", "max": 90}
+    assert coord._prefs_writing == 0
+    assert not coord._prefs_lock.locked()
 
 
 # ── Entities ───────────────────────────────────────────────────────────────────
