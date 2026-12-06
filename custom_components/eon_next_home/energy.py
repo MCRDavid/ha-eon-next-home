@@ -57,6 +57,7 @@ from .coordinator import EonNextEVCoordinator
 if TYPE_CHECKING:
     from .history import EonNextChargingHistoryCoordinator
     from .meter_info import EonNextMeterInfoCoordinator
+    from .meter_reading import EonNextMeterReadingCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,6 +76,8 @@ class EonNextData:
     history: EonNextChargingHistoryCoordinator | None = None
     # Smart meter make, model and firmware (meter_info.py)
     meter_info: EonNextMeterInfoCoordinator | None = None
+    # What each meter reads (meter_reading.py)
+    meter_readings: EonNextMeterReadingCoordinator | None = None
 
 
 def meter_identifier(account_number: str, fuel: str) -> tuple[str, str]:

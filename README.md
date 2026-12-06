@@ -66,12 +66,15 @@ Each fuel gets its own device, **E.ON Next Electricity Meter** and **E.ON Next G
 | Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
 | Electricity Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
 | Electricity Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
+| Electricity Meter Reading | What your meter's display reads (kWh): your latest meter reading on E.ON Next plus the usage recorded since, so it's 1–2 days behind like the usage data. Attributes `last_meter_read`, `last_meter_read_at`, `last_meter_read_source`, `usage_since_read` and `usage_up_to`. Updated every 6 hours | — |
 | Status | Smart meter status, e.g. `commissioned`. Attributes `smets_version`, `payment_mode` and, on the electricity meter, `network_devices` (everything on the meter's home area network: comms hub, in-home display, consumer access device). Disabled by default | Diagnostic |
 | Consumer Access Device | Electricity meter only. On when a consumer access device (CAD) is paired with the meter, the usual way to get live readings since E.ON Next's own data is 1 to 2 days behind. Attributes `manufacturer`, `model`. Disabled by default | Diagnostic |
 | Data Frequency | Electricity meter only. How often E.ON Next collects your smart meter data (`half_hourly`, `daily` or `monthly`). Disabled by default | Diagnostic |
 | MPAN / MPRN | The meter point number. Disabled by default because it identifies your supply | Diagnostic |
 
 Earlier versions put the rate, standing charge, readings and off-peak entities on a single **E.ON Next Energy** device. On upgrade they move to the meter devices with their entity ids and history unchanged, and the old E.ON Next Energy device is removed.
+
+The meter readings are for checking against your meter and for submitting reads. E.ON Next only keeps billing reads (for example your opening read, or one you submit), so between those the reading is worked out from your smart meter's usage. If your last read was one you typed in, it's off by however much you rounded it. Meters with more than one register (day/night) and imperial gas meters aren't supported. For the Energy dashboard, use the imported statistics above rather than these sensors: they put usage in the half-hour it happened, whereas a sensor that jumps once a day would put a whole day's usage in one hour.
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
