@@ -45,9 +45,9 @@ from the Actions tab) does the same run on Linux and fails if any mutant survive
 fails, add a test for the gap. For a mutant that cannot change behaviour, add
 `# pragma: no mutate: <reason>` to its line (it skips every mutation on that line).
 
-Line coverage (`pytest --cov=custom_components.eon_next_home`): 87% overall. The four mutated modules,
-`const.py` and `energy_entity.py` are at 100%. Weakest: `config_flow.py` 33%, `switch.py` 65%,
-`time.py` 69%, `number.py` 77%, `binary_sensor.py` 85%, `sensor.py` 92%.
+Line coverage (`pytest --cov=custom_components.eon_next_home`): 98% overall. The four mutated modules,
+`config_flow.py`, `const.py`, `diagnostics.py`, `energy_entity.py` and `history.py` are at 100%.
+Weakest: `time.py` 89%, `binary_sensor.py` 92%, `sensor.py` 95%, `number.py` 96%, `switch.py` 97%.
 
 Config is in `pyproject.toml`. The platform files (`sensor.py` and similar) are not mutated. Log
 wording and sleep lengths are mostly pinned too, but don't write brittle tests for a new
