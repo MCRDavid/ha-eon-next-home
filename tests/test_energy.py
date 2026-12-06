@@ -425,7 +425,7 @@ async def test_readings_stale_sensor(
         assert hass.states.get("binary_sensor.e_on_next_gas_meter_gas_readings_stale").state == "unknown"
 
         # E.ON goes quiet and the next import fails: still available, still judged on the last reading
-        data = hass.data[DOMAIN][entry.entry_id]
+        data = entry.runtime_data
         with patch.object(type(data.consumption), "_async_import_fuel", side_effect=UpdateFailed("down")):
             await data.consumption.async_refresh()
             await hass.async_block_till_done()

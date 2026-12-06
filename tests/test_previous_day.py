@@ -1,18 +1,20 @@
 """Tests for the previous day consumption and cost sensors."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant, State
-from pytest_homeassistant_custom_component.common import mock_restore_cache_with_extra_data
+from pytest_homeassistant_custom_component.common import (
+    mock_restore_cache_with_extra_data,
+)
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
+from test_energy import FakeKraken, _half_hours, _no_sleep, _setup
 
-from custom_components.eon_next_home.const import DOMAIN
 from custom_components.eon_next_home.energy import (
     DayTotal,
     Reading,
@@ -20,9 +22,6 @@ from custom_components.eon_next_home.energy import (
     _tally_days,
 )
 
-from test_energy import FakeKraken, _half_hours, _no_sleep, _setup
-
-UTC = timezone.utc
 LONDON = "Europe/London"
 ELEC_KWH = "sensor.e_on_next_electricity_meter_electricity_previous_day_consumption"
 ELEC_COST = "sensor.e_on_next_electricity_meter_electricity_previous_day_cost"
@@ -163,7 +162,7 @@ async def test_latest_complete_day_skips_a_partial_day(hass: HomeAssistant, lond
 
 
 async def _refresh(hass: HomeAssistant, entry, fake: FakeKraken) -> None:
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),

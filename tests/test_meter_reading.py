@@ -12,7 +12,6 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from test_energy import ACCOUNT, FakeKraken, _setup
 
 from custom_components.eon_next_home.const import (
-    DOMAIN,
     METER_READING_SCAN_INTERVAL,
     QUERY_METER_READINGS,
 )
@@ -270,4 +269,4 @@ async def test_no_billing_read_yet(
     assert gas.attributes["usage_since_read"] == 0
     assert gas.attributes["usage_up_to"] is None
     assert not [c for c in fake.usage_calls if c["identifier"] == MPRN]
-    assert DOMAIN in hass.data
+    assert hass.config_entries.async_entries("eon_next_home")[0].runtime_data.meter_readings is not None
