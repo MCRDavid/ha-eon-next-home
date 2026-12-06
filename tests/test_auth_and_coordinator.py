@@ -5,6 +5,7 @@ local server, these use a scripted fake session so each branch (and each message
 header, argument and boundary) is pinned down exactly. They exist to kill the mutants
 mutmut finds in these modules.
 """
+
 from __future__ import annotations
 
 import logging
@@ -61,7 +62,13 @@ class _Unreadable:
 class FakeResponse:
     """Just enough of aiohttp.ClientResponse for auth.py and coordinator.py."""
 
-    REASONS: ClassVar[dict[int, str]] = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 418: "I'm a teapot", 500: "Server Error"}
+    REASONS: ClassVar[dict[int, str]] = {
+        200: "OK",
+        401: "Unauthorized",
+        403: "Forbidden",
+        418: "I'm a teapot",
+        500: "Server Error",
+    }
 
     def __init__(self, status=200, headers=None, body="", json_data=None) -> None:
         self.status = status
@@ -93,11 +100,17 @@ class FakeResponse:
 
 
 def _blocked(**extra_headers) -> FakeResponse:
-    return FakeResponse(403, {**HTML_HEADERS, **extra_headers}, body="<html>403 ERROR Request blocked</html>")
+    return FakeResponse(
+        403,
+        {**HTML_HEADERS, **extra_headers},
+        body="<html>403 ERROR Request blocked</html>",
+    )
 
 
 def _ok(data=None, **extra) -> FakeResponse:
-    return FakeResponse(200, json_data={"data": data if data is not None else {}, **extra})
+    return FakeResponse(
+        200, json_data={"data": data if data is not None else {}, **extra}
+    )
 
 
 class FakeSession:
@@ -128,14 +141,18 @@ async def test_create_session_is_private_and_cookieless() -> None:
         assert isinstance(first.connector, aiohttp.TCPConnector)
         assert first.connector_owner  # closing the session closes its connections
         assert first.headers["User-Agent"] == SERVER_SOFTWARE
-        assert first.connector is not second.connector  # nothing shared between sessions
+        assert (
+            first.connector is not second.connector
+        )  # nothing shared between sessions
     finally:
         await first.close()
         await second.close()
 
 
 def test_set_cookie_names_returns_names_only() -> None:
-    headers = CIMultiDict([("Set-Cookie", "sid=secret-value; Path=/"), ("set-cookie", " other = x")])
+    headers = CIMultiDict(
+        [("Set-Cookie", "sid=secret-value; Path=/"), ("set-cookie", " other = x")]
+    )
     assert auth.set_cookie_names(headers) == ["sid", "other"]
     assert auth.set_cookie_names(CIMultiDict({"Content-Type": "text/html"})) == []
 
@@ -207,7 +224,14 @@ async def test_post_is_quiet_when_no_cookies_are_set(caplog) -> None:
 
 async def test_post_retries_a_cdn_block_on_a_fresh_connection(caplog) -> None:
     connector = MagicMock(spec=aiohttp.TCPConnector)
-    first = _blocked(**{"X-Amz-Cf-Pop": "LHR1", "X-Amz-Cf-Id": "id1", "X-Cache": "Error", "X-Other": "no"})
+    first = _blocked(
+        **{
+            "X-Amz-Cf-Pop": "LHR1",
+            "X-Amz-Cf-Id": "id1",
+            "X-Cache": "Error",
+            "X-Other": "no",
+        }
+    )
     first.headers.add("Set-Cookie", "sid=secret")
     second = _blocked()
     final = _ok({"ok": 1})
@@ -222,7 +246,10 @@ async def test_post_retries_a_cdn_block_on_a_fresh_connection(caplog) -> None:
     assert first.closed and second.closed and not final.closed
     assert final.released and not first.released
     host = urlsplit(GRAPHQL_URL).hostname
-    assert connector.clear_dns_cache.call_args_list == [call(host, 443), call(host, 443)]
+    assert connector.clear_dns_cache.call_args_list == [
+        call(host, 443),
+        call(host, 443),
+    ]
     assert caplog.messages == [
         "E.ON Next request blocked by its CDN (HTTP 403, attempt 1 of 3); retrying on a new "
         "connection. Edge: {'X-Amz-Cf-Pop': 'LHR1', 'X-Amz-Cf-Id': 'id1', 'X-Cache': 'Error'}; "
@@ -243,7 +270,9 @@ async def test_post_clears_dns_for_the_urls_own_port() -> None:
 
 
 async def test_post_copes_with_a_connector_that_has_no_dns_cache() -> None:
-    session = FakeSession(_blocked(), _ok(), connector=MagicMock())  # not a TCPConnector
+    session = FakeSession(
+        _blocked(), _ok(), connector=MagicMock()
+    )  # not a TCPConnector
     async with auth.async_post(session, json={}, headers={}) as got:
         assert got.status == 200
     assert session.connector.method_calls == []
@@ -280,7 +309,12 @@ async def test_check_response_passes_a_good_response_without_reading_it() -> Non
 async def test_check_response_raises_with_status_message_and_logs(caplog) -> None:
     response = FakeResponse(
         418,
-        {"Retry-After": "30", "Server": "teapot", "X-Unrelated": "no", "X-Kraken-Correlation-ID": "cid"},
+        {
+            "Retry-After": "30",
+            "Server": "teapot",
+            "X-Unrelated": "no",
+            "X-Kraken-Correlation-ID": "cid",
+        },
         body="short\n  and   stout",
     )
     response.headers.add("Set-Cookie", "a=1")
@@ -320,7 +354,10 @@ async def test_check_response_says_when_the_body_is_empty(caplog) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [aiohttp.ClientPayloadError("connection dropped"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")],
+    [
+        aiohttp.ClientPayloadError("connection dropped"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte"),
+    ],
 )
 async def test_check_response_survives_an_unreadable_body(error) -> None:
     with pytest.raises(aiohttp.ClientResponseError) as exc:
@@ -343,7 +380,10 @@ async def test_obtain_token_exchanges_the_key() -> None:
     assert session.calls == [
         (
             GRAPHQL_URL,
-            {"query": MUTATION_OBTAIN_TOKEN, "variables": {"input": {"APIKey": "sk_live"}}},
+            {
+                "query": MUTATION_OBTAIN_TOKEN,
+                "variables": {"input": {"APIKey": "sk_live"}},
+            },
             {"Content-Type": "application/json"},
         )
     ]
@@ -358,7 +398,10 @@ async def test_obtain_token_reports_http_errors_as_a_token_exchange() -> None:
     "payload, message",
     [
         ({"errors": [{"message": "bad key"}, {}], "data": None}, "bad key; unknown"),
-        ({"errors": [{"message": "bad key"}], **_token_json()}, "bad key"),  # an error wins over data
+        (
+            {"errors": [{"message": "bad key"}], **_token_json()},
+            "bad key",
+        ),  # an error wins over data
         ({"data": {"obtainKrakenToken": None}}, ""),
         ({"data": None}, ""),
         ({}, ""),
@@ -366,13 +409,17 @@ async def test_obtain_token_reports_http_errors_as_a_token_exchange() -> None:
 )
 async def test_obtain_token_rejects_a_key_that_gives_no_token(payload, message) -> None:
     with pytest.raises(auth.InvalidAuthError) as exc:
-        await auth.async_obtain_token(FakeSession(FakeResponse(200, json_data=payload)), "k")
+        await auth.async_obtain_token(
+            FakeSession(FakeResponse(200, json_data=payload)), "k"
+        )
     assert str(exc.value) == message
 
 
 async def test_account_numbers_lists_every_account_with_a_number() -> None:
     accounts = [{"number": "A-1"}, {"number": None}, {}, {"number": "A-2"}]
-    session = FakeSession(FakeResponse(200, json_data={"data": {"viewer": {"accounts": accounts}}}))
+    session = FakeSession(
+        FakeResponse(200, json_data={"data": {"viewer": {"accounts": accounts}}})
+    )
     assert await auth.async_get_account_numbers(session, "tok") == ["A-1", "A-2"]
     assert session.calls == [
         (
@@ -395,8 +442,12 @@ async def test_account_numbers_lists_every_account_with_a_number() -> None:
     ],
 )
 async def test_account_numbers_needs_at_least_one_account(payload) -> None:
-    with pytest.raises(auth.InvalidAuthError, match="^No E.ON Next accounts found for this API key$"):
-        await auth.async_get_account_numbers(FakeSession(FakeResponse(200, json_data=payload)), "tok")
+    with pytest.raises(
+        auth.InvalidAuthError, match="^No E.ON Next accounts found for this API key$"
+    ):
+        await auth.async_get_account_numbers(
+            FakeSession(FakeResponse(200, json_data=payload)), "tok"
+        )
 
 
 async def test_account_numbers_reports_http_errors_as_an_account_lookup() -> None:
@@ -427,7 +478,9 @@ async def make_coord(hass):
                 domain=DOMAIN,
                 unique_id=ACCOUNT,
                 options=options or {},
-                data=data if data is not None else {**BASE_DATA, "token_expiry": int(time.time()) + 10_000},
+                data=data
+                if data is not None
+                else {**BASE_DATA, "token_expiry": int(time.time()) + 10_000},
             )
             entry.add_to_hass(hass)
         coord = coord_mod.EonNextEVCoordinator(hass, entry)
@@ -467,7 +520,9 @@ async def test_coordinator_has_its_own_cookieless_session(make_coord) -> None:
     assert first._session.connector is not second._session.connector
 
 
-async def test_the_cdn_pause_lives_in_hass_data_so_a_retried_setup_keeps_it(hass, make_coord) -> None:
+async def test_the_cdn_pause_lives_in_hass_data_so_a_retried_setup_keeps_it(
+    hass, make_coord
+) -> None:
     coord = make_coord()
     assert coord._blocked_until == 0.0
 
@@ -491,7 +546,9 @@ async def test_close_session_closes_it_and_ignores_event_arguments(make_coord) -
     assert coord._session.closed
 
 
-async def test_reset_session_swaps_in_a_fresh_one_and_closes_the_old(make_coord) -> None:
+async def test_reset_session_swaps_in_a_fresh_one_and_closes_the_old(
+    make_coord,
+) -> None:
     coord = make_coord()
     old = coord._session
     await coord._async_reset_session()
@@ -517,7 +574,9 @@ async def test_a_token_close_to_expiry_is_refreshed_first(make_coord) -> None:
         assert refresh.await_count == 1  # not needed this time
 
 
-async def test_a_token_is_refreshed_from_exactly_five_minutes_before_it_expires(make_coord) -> None:
+async def test_a_token_is_refreshed_from_exactly_five_minutes_before_it_expires(
+    make_coord,
+) -> None:
     coord = make_coord()
     coord._token_expiry = 1300
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refresh:
@@ -529,19 +588,26 @@ async def test_a_token_is_refreshed_from_exactly_five_minutes_before_it_expires(
         refresh.assert_awaited_once()
 
 
-async def test_token_refresh_stores_and_persists_the_new_token(make_coord, caplog) -> None:
+async def test_token_refresh_stores_and_persists_the_new_token(
+    make_coord, caplog
+) -> None:
     coord = make_coord()
     expiry = int(time.time()) + 9999
-    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
-        coord_mod, "async_obtain_token", AsyncMock(return_value=("fresh", expiry))
-    ) as obtain:
+    with (
+        caplog.at_level(logging.DEBUG, logger=coord_mod.__name__),
+        patch.object(
+            coord_mod, "async_obtain_token", AsyncMock(return_value=("fresh", expiry))
+        ) as obtain,
+    ):
         await coord._do_token_refresh()
     assert "E.ON Next access token refreshed successfully" in caplog.messages
     obtain.assert_awaited_once_with(coord._session, "sk_live_test")
     assert (coord._token, coord._token_expiry) == ("fresh", expiry)
     assert coord._entry.data["token"] == "fresh"
     assert coord._entry.data["token_expiry"] == expiry
-    assert coord._entry.data["api_key"] == "sk_live_test"  # the rest of the entry is kept
+    assert (
+        coord._entry.data["api_key"] == "sk_live_test"
+    )  # the rest of the entry is kept
 
 
 async def test_token_refresh_without_an_api_key_asks_for_reauth(make_coord) -> None:
@@ -557,17 +623,23 @@ async def test_token_refresh_turns_a_rejected_key_into_reauth(make_coord) -> Non
     coord = make_coord()
     boom = auth.InvalidAuthError("revoked")
     with patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=boom)):
-        with pytest.raises(ConfigEntryAuthFailed, match="^E.ON Next rejected the API key: revoked$") as exc:
+        with pytest.raises(
+            ConfigEntryAuthFailed, match="^E.ON Next rejected the API key: revoked$"
+        ) as exc:
             await coord._do_token_refresh()
     assert exc.value.__cause__ is boom
     assert coord._token == "tok"
 
 
-async def test_token_refresh_turns_a_dropped_connection_into_a_retry(make_coord) -> None:
+async def test_token_refresh_turns_a_dropped_connection_into_a_retry(
+    make_coord,
+) -> None:
     coord = make_coord()
     boom = aiohttp.ClientConnectionError("reset")
     with patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=boom)):
-        with pytest.raises(UpdateFailed, match="^Token refresh failed — connection error: reset$") as exc:
+        with pytest.raises(
+            UpdateFailed, match="^Token refresh failed — connection error: reset$"
+        ) as exc:
             await coord._do_token_refresh()
     assert exc.value.__cause__ is boom
 
@@ -602,15 +674,25 @@ async def test_a_401_refreshes_the_token_and_retries_once(make_coord, caplog) ->
     async def refresh() -> None:
         coord._token = "fresh"
 
-    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
-        coord, "_do_token_refresh", AsyncMock(side_effect=refresh)
-    ) as refreshed:
+    with (
+        caplog.at_level(logging.DEBUG, logger=coord_mod.__name__),
+        patch.object(
+            coord, "_do_token_refresh", AsyncMock(side_effect=refresh)
+        ) as refreshed,
+    ):
         assert await coord.async_graphql_query("the query", {"v": 1}) == {"ok": 1}
 
     assert refreshed.await_count == 1
-    assert [c[2]["Authorization"] for c in session.calls] == ["Bearer tok", "Bearer fresh"]
+    assert [c[2]["Authorization"] for c in session.calls] == [
+        "Bearer tok",
+        "Bearer fresh",
+    ]
     # The retry asks the same question
-    assert session.calls[0][1] == session.calls[1][1] == {"query": "the query", "variables": {"v": 1}}
+    assert (
+        session.calls[0][1]
+        == session.calls[1][1]
+        == {"query": "the query", "variables": {"v": 1}}
+    )
     assert "Got 401 from GraphQL; refreshing token and retrying" in caplog.messages
 
 
@@ -618,30 +700,44 @@ async def test_a_second_401_is_an_error_not_another_retry(make_coord) -> None:
     coord = make_coord()
     coord._session = FakeSession(FakeResponse(401), FakeResponse(401), _ok())
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
-        with pytest.raises(UpdateFailed, match="^E.ON Next API error 401: Unauthorized during GraphQL query"):
+        with pytest.raises(
+            UpdateFailed,
+            match="^E.ON Next API error 401: Unauthorized during GraphQL query",
+        ):
             await coord.async_graphql_query("q")
     assert refreshed.await_count == 1
     assert len(coord._session.calls) == 2
     assert coord._blocked_until == 0.0  # a 401 is not a CDN block
 
 
-async def test_an_expired_jwt_error_refreshes_and_retries_once(make_coord, caplog) -> None:
+async def test_an_expired_jwt_error_refreshes_and_retries_once(
+    make_coord, caplog
+) -> None:
     coord = make_coord()
-    expired = FakeResponse(200, json_data={"errors": [{"message": "Signature of JWT has Expired"}]})
+    expired = FakeResponse(
+        200, json_data={"errors": [{"message": "Signature of JWT has Expired"}]}
+    )
     session = coord._session = FakeSession(expired, _ok({"ok": 2}))
-    with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__), patch.object(
-        coord, "_do_token_refresh", AsyncMock()
-    ) as refreshed:
+    with (
+        caplog.at_level(logging.DEBUG, logger=coord_mod.__name__),
+        patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed,
+    ):
         assert await coord.async_graphql_query("the query", {"v": 1}) == {"ok": 2}
     assert refreshed.await_count == 1
-    assert session.calls[0][1] == session.calls[1][1] == {"query": "the query", "variables": {"v": 1}}
+    assert (
+        session.calls[0][1]
+        == session.calls[1][1]
+        == {"query": "the query", "variables": {"v": 1}}
+    )
     assert "JWT expired in GraphQL error; refreshing and retrying" in caplog.messages
 
 
 async def test_an_expired_jwt_that_stays_expired_is_reported(make_coord) -> None:
     coord = make_coord()
     expired = {"errors": [{"message": "token expired"}]}
-    coord._session = FakeSession(FakeResponse(200, json_data=expired), FakeResponse(200, json_data=expired))
+    coord._session = FakeSession(
+        FakeResponse(200, json_data=expired), FakeResponse(200, json_data=expired)
+    )
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
         with pytest.raises(UpdateFailed, match="^GraphQL errors: token expired$"):
             await coord.async_graphql_query("q")
@@ -654,13 +750,17 @@ async def test_other_graphql_errors_are_reported_without_a_retry(make_coord) -> 
     errors = {"errors": [{"message": "bad field"}, {}, {"message": "again"}]}
     coord._session = FakeSession(FakeResponse(200, json_data=errors), _ok())
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
-        with pytest.raises(UpdateFailed, match="^GraphQL errors: bad field; unknown; again$"):
+        with pytest.raises(
+            UpdateFailed, match="^GraphQL errors: bad field; unknown; again$"
+        ):
             await coord.async_graphql_query("q")
     refreshed.assert_not_awaited()
     assert len(coord._session.calls) == 1
 
 
-async def test_a_graphql_error_without_a_message_is_not_taken_for_expiry(make_coord) -> None:
+async def test_a_graphql_error_without_a_message_is_not_taken_for_expiry(
+    make_coord,
+) -> None:
     coord = make_coord()
     coord._session = FakeSession(FakeResponse(200, json_data={"errors": [{}]}), _ok())
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
@@ -676,7 +776,9 @@ async def test_a_dropped_connection_becomes_an_update_failure(make_coord) -> Non
     coord = make_coord()
     boom = aiohttp.ClientConnectionError("reset by peer")
     with patch.object(coord, "_graphql_query", AsyncMock(side_effect=boom)):
-        with pytest.raises(UpdateFailed, match="^Cannot connect to E.ON Next: reset by peer$") as exc:
+        with pytest.raises(
+            UpdateFailed, match="^Cannot connect to E.ON Next: reset by peer$"
+        ) as exc:
             await coord.async_graphql_query("q")
     assert exc.value.__cause__ is boom
 
@@ -702,34 +804,55 @@ def _response_error(status, content_type="text/html", headers=True):
 
 @pytest.mark.parametrize(
     "error",
-    [_response_error(500), _response_error(429), _response_error(403, "application/json")],
+    [
+        _response_error(500),
+        _response_error(429),
+        _response_error(403, "application/json"),
+    ],
 )
 async def test_an_ordinary_http_error_does_not_pause_polling(make_coord, error) -> None:
     coord = make_coord()
     session = coord._session
     with patch.object(coord, "_graphql_query", AsyncMock(side_effect=error)):
-        with pytest.raises(UpdateFailed, match=f"^E.ON Next API error {error.status}: msg$") as exc:
+        with pytest.raises(
+            UpdateFailed, match=f"^E.ON Next API error {error.status}: msg$"
+        ) as exc:
             await coord.async_graphql_query("q")
     assert exc.value.__cause__ is error
     assert coord._blocked_until == 0.0
     assert coord._session is session  # and the session is kept
 
 
-@pytest.mark.parametrize("headers", [True, False])  # a None headers attribute counts as HTML
-async def test_a_cdn_block_pauses_polling_and_swaps_the_session(make_coord, caplog, headers) -> None:
+@pytest.mark.parametrize(
+    "headers", [True, False]
+)  # a None headers attribute counts as HTML
+async def test_a_cdn_block_pauses_polling_and_swaps_the_session(
+    make_coord, caplog, headers
+) -> None:
     coord = make_coord()
     old = coord._session
     before = time.monotonic()
-    with patch.object(coord, "_graphql_query", AsyncMock(side_effect=_response_error(403, headers=headers))):
+    with patch.object(
+        coord,
+        "_graphql_query",
+        AsyncMock(side_effect=_response_error(403, headers=headers)),
+    ):
         with caplog.at_level(logging.WARNING, logger=coord_mod.__name__):
             with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: msg$"):
                 await coord.async_graphql_query("q")
     after = time.monotonic()
 
-    assert before + coord_mod.EDGE_BLOCK_BACKOFF <= coord._blocked_until <= after + coord_mod.EDGE_BLOCK_BACKOFF
+    assert (
+        before + coord_mod.EDGE_BLOCK_BACKOFF
+        <= coord._blocked_until
+        <= after + coord_mod.EDGE_BLOCK_BACKOFF
+    )
     assert coord_mod.EDGE_BLOCK_BACKOFF == 3600
     assert old.closed and coord._session is not old and not coord._session.closed
-    assert "E.ON Next's CDN is still blocking requests after retrying; pausing for 60 min" in caplog.messages
+    assert (
+        "E.ON Next's CDN is still blocking requests after retrying; pausing for 60 min"
+        in caplog.messages
+    )
 
 
 async def test_polling_stays_paused_without_sending_anything(make_coord) -> None:
@@ -737,7 +860,10 @@ async def test_polling_stays_paused_without_sending_anything(make_coord) -> None
     coord._session = FakeSession(_ok())
     coord._blocked_until = time.monotonic() + 600.5  # about ten and a bit minutes left
 
-    with pytest.raises(UpdateFailed, match="^E.ON Next's CDN is blocking requests; not trying again for 11 min$"):
+    with pytest.raises(
+        UpdateFailed,
+        match="^E.ON Next's CDN is blocking requests; not trying again for 11 min$",
+    ):
         await coord.async_graphql_query("q")
     assert coord._session.calls == []
 
@@ -746,11 +872,15 @@ async def test_polling_stays_paused_without_sending_anything(make_coord) -> None
         await coord.async_graphql_query("q")
 
 
-async def test_the_pause_is_over_exactly_at_its_deadline_and_not_a_moment_before(make_coord) -> None:
+async def test_the_pause_is_over_exactly_at_its_deadline_and_not_a_moment_before(
+    make_coord,
+) -> None:
     coord = make_coord()
     coord._session = FakeSession(_ok({"x": 1}))
     with patch.object(coord_mod.time, "monotonic", return_value=5000.0):
-        coord._blocked_until = 5000.5  # half a second left still pauses, and rounds up to a minute
+        coord._blocked_until = (
+            5000.5  # half a second left still pauses, and rounds up to a minute
+        )
         with pytest.raises(UpdateFailed, match="for 1 min$"):
             await coord.async_graphql_query("q")
         assert coord._session.calls == []
@@ -759,7 +889,9 @@ async def test_the_pause_is_over_exactly_at_its_deadline_and_not_a_moment_before
         assert await coord.async_graphql_query("q") == {"x": 1}
 
 
-async def test_polling_resumes_when_the_pause_ends_and_a_success_clears_it(hass, make_coord) -> None:
+async def test_polling_resumes_when_the_pause_ends_and_a_success_clears_it(
+    hass, make_coord
+) -> None:
     coord = make_coord()
     coord._session = FakeSession(_ok({"fine": 1}))
     coord._blocked_until = time.monotonic() - 1
@@ -769,12 +901,18 @@ async def test_polling_resumes_when_the_pause_ends_and_a_success_clears_it(hass,
     assert coord._entry.entry_id not in hass.data[coord_mod._EDGE_BLOCK_KEY]
 
 
-async def test_three_blocked_requests_pause_a_retried_setup_too(hass, make_coord) -> None:
+async def test_three_blocked_requests_pause_a_retried_setup_too(
+    hass, make_coord
+) -> None:
     """End to end: retries fail, polling pauses, and the pause outlives the coordinator."""
     coord = make_coord()
-    fake = coord._session = FakeSession(_blocked(), _blocked(), _blocked(), _ok(), connector=MagicMock())
+    fake = coord._session = FakeSession(
+        _blocked(), _blocked(), _blocked(), _ok(), connector=MagicMock()
+    )
 
-    with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: Forbidden during GraphQL query: "):
+    with pytest.raises(
+        UpdateFailed, match="^E.ON Next API error 403: Forbidden during GraphQL query: "
+    ):
         await coord.async_graphql_query("q")
 
     assert len(fake.calls) == 3
@@ -793,9 +931,13 @@ async def test_three_blocked_requests_pause_a_retried_setup_too(hass, make_coord
 
 async def test_mutations_post_and_return_the_data(make_coord) -> None:
     coord = make_coord()
-    session = coord._session = FakeSession(_ok({"done": True}), FakeResponse(200, json_data={}))
+    session = coord._session = FakeSession(
+        _ok({"done": True}), FakeResponse(200, json_data={})
+    )
 
-    assert await coord.async_graphql_mutation("mutation M", {"input": 1}) == {"done": True}
+    assert await coord.async_graphql_mutation("mutation M", {"input": 1}) == {
+        "done": True
+    }
     assert await coord.async_graphql_mutation("mutation M", {}) == {}
 
     assert session.calls[0] == (
@@ -814,25 +956,46 @@ async def test_mutations_refresh_an_expiring_token_first(make_coord) -> None:
     assert refresh.await_count == 1
 
 
-async def test_a_mutation_on_a_rejected_token_refreshes_and_is_sent_again(make_coord) -> None:
+async def test_a_mutation_on_a_rejected_token_refreshes_and_is_sent_again(
+    make_coord,
+) -> None:
     coord = make_coord()
     session = coord._session = FakeSession(FakeResponse(401), _ok({"done": True}))
 
     async def refresh() -> None:
         coord._token = "fresh"
 
-    with patch.object(coord, "_do_token_refresh", AsyncMock(side_effect=refresh)) as refreshed:
-        assert await coord.async_graphql_mutation("mutation M", {"v": 1}) == {"done": True}
+    with patch.object(
+        coord, "_do_token_refresh", AsyncMock(side_effect=refresh)
+    ) as refreshed:
+        assert await coord.async_graphql_mutation("mutation M", {"v": 1}) == {
+            "done": True
+        }
     assert refreshed.await_count == 1
-    assert [c[2]["Authorization"] for c in session.calls] == ["Bearer tok", "Bearer fresh"]
-    assert session.calls[0][1] == session.calls[1][1] == {"query": "mutation M", "variables": {"v": 1}}
+    assert [c[2]["Authorization"] for c in session.calls] == [
+        "Bearer tok",
+        "Bearer fresh",
+    ]
+    assert (
+        session.calls[0][1]
+        == session.calls[1][1]
+        == {"query": "mutation M", "variables": {"v": 1}}
+    )
 
 
 async def test_a_mutation_is_sent_again_after_a_jwt_expiry_error(make_coord) -> None:
     coord = make_coord()
-    expired = FakeResponse(200, json_data={"errors": [
-        {"message": "Signature of the JWT has expired.", "extensions": {"errorCode": "KT-CT-1124"}},
-    ]})
+    expired = FakeResponse(
+        200,
+        json_data={
+            "errors": [
+                {
+                    "message": "Signature of the JWT has expired.",
+                    "extensions": {"errorCode": "KT-CT-1124"},
+                },
+            ]
+        },
+    )
     session = coord._session = FakeSession(expired, _ok({"done": True}))
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
         assert await coord.async_graphql_mutation("m", {}) == {"done": True}
@@ -847,9 +1010,13 @@ async def test_a_mutation_is_sent_again_after_a_jwt_expiry_error(make_coord) -> 
         {"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}},
     ],
 )
-async def test_a_mutation_is_not_sent_again_for_other_expired_errors(make_coord, error) -> None:
+async def test_a_mutation_is_not_sent_again_for_other_expired_errors(
+    make_coord, error
+) -> None:
     coord = make_coord()
-    session = coord._session = FakeSession(FakeResponse(200, json_data={"errors": [error]}), _ok())
+    session = coord._session = FakeSession(
+        FakeResponse(200, json_data={"errors": [error]}), _ok()
+    )
     with patch.object(coord, "_do_token_refresh", AsyncMock()) as refreshed:
         with pytest.raises(UpdateFailed, match="^GraphQL mutation failed: "):
             await coord.async_graphql_mutation("m", {})
@@ -860,7 +1027,8 @@ async def test_a_mutation_is_not_sent_again_for_other_expired_errors(make_coord,
 async def test_a_query_still_retries_on_any_expired_error(make_coord) -> None:
     coord = make_coord()
     session = coord._session = FakeSession(
-        FakeResponse(200, json_data={"errors": [{"message": "Token expired"}]}), _ok({"a": 1})
+        FakeResponse(200, json_data={"errors": [{"message": "Token expired"}]}),
+        _ok({"a": 1}),
     )
     with patch.object(coord, "_do_token_refresh", AsyncMock()):
         assert await coord.async_graphql_query("q") == {"a": 1}
@@ -894,26 +1062,43 @@ async def test_a_mutation_respects_the_cdn_pause(make_coord) -> None:
 
 async def test_a_blocked_mutation_starts_the_cdn_pause(make_coord) -> None:
     coord = make_coord()
-    coord._session = FakeSession(_blocked(), _blocked(), _blocked(), connector=MagicMock())
-    with pytest.raises(UpdateFailed, match="^E.ON Next API error 403: Forbidden during GraphQL mutation"):
+    coord._session = FakeSession(
+        _blocked(), _blocked(), _blocked(), connector=MagicMock()
+    )
+    with pytest.raises(
+        UpdateFailed,
+        match="^E.ON Next API error 403: Forbidden during GraphQL mutation",
+    ):
         await coord.async_graphql_mutation("m", {})
     assert coord._blocked_until > time.monotonic() + 3500
 
 
 async def test_mutation_errors_include_krakens_validation_details(make_coord) -> None:
     coord = make_coord()
-    coord._session = FakeSession(FakeResponse(200, json_data={"errors": [{
-        "message": "Serializer validation error.",
-        "extensions": {
-            "errorCode": "KT-CT-1121",
-            "errorDescription": "Invalid input.",
-            "validationErrors": [
-                {"message": "All schedules must match.", "inputPath": ["input", "schedules"]},
-                {"message": "No path here."},
-                "not a dict",
-            ],
-        },
-    }]}))
+    coord._session = FakeSession(
+        FakeResponse(
+            200,
+            json_data={
+                "errors": [
+                    {
+                        "message": "Serializer validation error.",
+                        "extensions": {
+                            "errorCode": "KT-CT-1121",
+                            "errorDescription": "Invalid input.",
+                            "validationErrors": [
+                                {
+                                    "message": "All schedules must match.",
+                                    "inputPath": ["input", "schedules"],
+                                },
+                                {"message": "No path here."},
+                                "not a dict",
+                            ],
+                        },
+                    }
+                ]
+            },
+        )
+    )
     with pytest.raises(UpdateFailed) as err:
         await coord.async_graphql_mutation("m", {})
     assert str(err.value) == (
@@ -924,9 +1109,16 @@ async def test_mutation_errors_include_krakens_validation_details(make_coord) ->
 
 async def test_errors_without_details_keep_the_plain_message(make_coord) -> None:
     coord = make_coord()
-    coord._session = FakeSession(FakeResponse(200, json_data={"errors": [
-        {"message": "Nope.", "extensions": {"errorDescription": "Nope."}},
-    ]}))
+    coord._session = FakeSession(
+        FakeResponse(
+            200,
+            json_data={
+                "errors": [
+                    {"message": "Nope.", "extensions": {"errorDescription": "Nope."}},
+                ]
+            },
+        )
+    )
     with pytest.raises(UpdateFailed, match=r"^GraphQL mutation failed: Nope\.$"):
         await coord.async_graphql_mutation("m", {})
 
@@ -939,11 +1131,16 @@ async def test_mutation_errors_are_reported(make_coord) -> None:
         await coord.async_graphql_mutation("m", {})
 
 
-async def test_a_failed_mutation_response_is_reported_as_a_graphql_mutation(make_coord) -> None:
+async def test_a_failed_mutation_response_is_reported_as_a_graphql_mutation(
+    make_coord,
+) -> None:
     coord = make_coord()
     coord._session = FakeSession(FakeResponse(500))
     # UpdateFailed is a HomeAssistantError, so the UI shows the message
-    with pytest.raises(UpdateFailed, match="^E.ON Next API error 500: Server Error during GraphQL mutation"):
+    with pytest.raises(
+        UpdateFailed,
+        match="^E.ON Next API error 500: Server Error during GraphQL mutation",
+    ):
         await coord.async_graphql_mutation("m", {})
 
 
@@ -952,7 +1149,11 @@ def _ev(dev_id="DEV1", schedules=None, **extra):
         "id": dev_id,
         "name": "My EV",
         "deviceType": "ELECTRIC_VEHICLES",
-        "status": {"current": "LIVE", "currentState": "SMART_CONTROL_CAPABLE", "isSuspended": False},
+        "status": {
+            "current": "LIVE",
+            "currentState": "SMART_CONTROL_CAPABLE",
+            "isSuspended": False,
+        },
         "preferences": {"schedules": schedules} if schedules is not None else None,
         **extra,
     }
@@ -978,7 +1179,11 @@ async def test_set_preferences_sets_every_day_the_same(make_coord) -> None:
     mutation, variables = mutate.await_args.args
     assert mutation == MUTATION_SET_DEVICE_PREFS
     sent = variables["input"]
-    assert (sent["deviceId"], sent["mode"], sent["unit"]) == ("DEV1", "CHARGE", "PERCENTAGE")
+    assert (sent["deviceId"], sent["mode"], sent["unit"]) == (
+        "DEV1",
+        "CHARGE",
+        "PERCENTAGE",
+    )
     assert sent["schedules"] == [
         {"dayOfWeek": "MONDAY", "time": "06:15", "max": 80},
         {"dayOfWeek": "TUESDAY", "time": "06:15", "max": 80},
@@ -991,19 +1196,29 @@ async def test_set_preferences_sets_every_day_the_same(make_coord) -> None:
 
 
 @pytest.mark.parametrize("schedules", [None, [], _days(weekend=("09:00:00", None))])
-async def test_set_preferences_does_not_depend_on_the_stored_schedules(make_coord, schedules) -> None:
+async def test_set_preferences_does_not_depend_on_the_stored_schedules(
+    make_coord, schedules
+) -> None:
     coord = make_coord()
     coord.data = {"devices": [_ev(schedules=schedules)]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
         await coord.async_set_preferences("07:00", 90)
     sent = mutate.await_args.args[1]["input"]["schedules"]
     assert [s["dayOfWeek"] for s in sent] == [
-        "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY",
+        "MONDAY",
+        "TUESDAY",
+        "WEDNESDAY",
+        "THURSDAY",
+        "FRIDAY",
+        "SATURDAY",
+        "SUNDAY",
     ]
     assert {(s["time"], s["max"]) for s in sent} == {("07:00", 90)}
 
 
-async def test_set_preferences_uses_the_stored_id_before_any_data_arrives(make_coord) -> None:
+async def test_set_preferences_uses_the_stored_id_before_any_data_arrives(
+    make_coord,
+) -> None:
     coord = make_coord()
     coord.data = None
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
@@ -1022,23 +1237,61 @@ async def test_set_preferences_needs_a_device_id(make_coord) -> None:
 
 
 DISPATCHES = [
-    {"start": "2026-12-03T21:00:00+00:00", "end": "2026-12-04T04:00:00+00:00", "type": "SMART", "energyAddedKwh": "-51.8"},
-    {"start": "2026-12-04T05:00:00+00:00", "end": "2026-12-04T05:30:00+00:00", "type": "BOOST", "energyAddedKwh": None},
-    {"start": "2026-12-04T06:00:00+00:00", "end": "2026-12-04T06:30:00+00:00", "type": "OTHER", "energyAddedKwh": "1"},
+    {
+        "start": "2026-12-03T21:00:00+00:00",
+        "end": "2026-12-04T04:00:00+00:00",
+        "type": "SMART",
+        "energyAddedKwh": "-51.8",
+    },
+    {
+        "start": "2026-12-04T05:00:00+00:00",
+        "end": "2026-12-04T05:30:00+00:00",
+        "type": "BOOST",
+        "energyAddedKwh": None,
+    },
+    {
+        "start": "2026-12-04T06:00:00+00:00",
+        "end": "2026-12-04T06:30:00+00:00",
+        "type": "OTHER",
+        "energyAddedKwh": "1",
+    },
 ]
 
 
 async def test_update_fetches_devices_and_dispatches_in_one_request(make_coord) -> None:
     coord = make_coord()
-    snapshot = {"devices": [_ev(schedules=_days())], "ocppConnection": {"isConnected": True}, "flexPlannedDispatches": DISPATCHES}
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)) as query:
+    snapshot = {
+        "devices": [_ev(schedules=_days())],
+        "ocppConnection": {"isConnected": True},
+        "flexPlannedDispatches": DISPATCHES,
+    }
+    with patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value=snapshot)
+    ) as query:
         data = await coord._async_update_data()
-    query.assert_awaited_once_with(QUERY_EV_DATA_WITH_DISPATCHES, {"accountNumber": ACCOUNT, "deviceId": "DEV1"})
+    query.assert_awaited_once_with(
+        QUERY_EV_DATA_WITH_DISPATCHES, {"accountNumber": ACCOUNT, "deviceId": "DEV1"}
+    )
     # The shapes the entities read are built from the new queries
     assert data["plannedDispatches"] == [
-        {"start": DISPATCHES[0]["start"], "end": DISPATCHES[0]["end"], "delta": "-51.8", "meta": {"source": "smart-charge", "location": None}},
-        {"start": DISPATCHES[1]["start"], "end": DISPATCHES[1]["end"], "delta": None, "meta": {"source": "bump-charge", "location": None}},
-        {"start": DISPATCHES[2]["start"], "end": DISPATCHES[2]["end"], "delta": "1", "meta": {"source": "other", "location": None}},
+        {
+            "start": DISPATCHES[0]["start"],
+            "end": DISPATCHES[0]["end"],
+            "delta": "-51.8",
+            "meta": {"source": "smart-charge", "location": None},
+        },
+        {
+            "start": DISPATCHES[1]["start"],
+            "end": DISPATCHES[1]["end"],
+            "delta": None,
+            "meta": {"source": "bump-charge", "location": None},
+        },
+        {
+            "start": DISPATCHES[2]["start"],
+            "end": DISPATCHES[2]["end"],
+            "delta": "1",
+            "meta": {"source": "other", "location": None},
+        },
     ]
     assert data["vehicleChargingPreferences"] == {
         "weekdayTargetTime": "04:00",
@@ -1052,8 +1305,17 @@ async def test_update_fetches_devices_and_dispatches_in_one_request(make_coord) 
 
 async def test_legacy_device_shape(make_coord) -> None:
     coord = make_coord()
-    ev = _ev(vehicleBatterySize="73.50", chargePointPowerOutput="7.400", make="Tesla", model="Model 3")
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})):
+    ev = _ev(
+        vehicleBatterySize="73.50",
+        chargePointPowerOutput="7.400",
+        make="Tesla",
+        model="Model 3",
+    )
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []}),
+    ):
         data = await coord._async_update_data()
     assert data["registeredKrakenflexDevice"] == {
         "krakenflexDeviceId": "DEV1",
@@ -1070,15 +1332,26 @@ async def test_legacy_preferences_survive_a_missing_time(make_coord) -> None:
     sched = _days()
     sched[0]["time"] = None  # Monday
     ev = _ev(schedules=sched)
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})):
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []}),
+    ):
         data = await coord._async_update_data()
     assert data["vehicleChargingPreferences"]["weekdayTargetTime"] is None
 
 
-async def test_update_without_a_stored_id_fetches_devices_then_dispatches(make_coord) -> None:
+async def test_update_without_a_stored_id_fetches_devices_then_dispatches(
+    make_coord,
+) -> None:
     data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data={**data, "token_expiry": 1})
-    q = AsyncMock(side_effect=[{"devices": [_ev("KF-9")]}, {"flexPlannedDispatches": DISPATCHES[:1]}])
+    q = AsyncMock(
+        side_effect=[
+            {"devices": [_ev("KF-9")]},
+            {"flexPlannedDispatches": DISPATCHES[:1]},
+        ]
+    )
     with patch.object(coord, "async_graphql_query", q):
         out = await coord._async_update_data()
     assert [c.args for c in q.await_args_list] == [
@@ -1094,10 +1367,12 @@ async def test_update_without_a_stored_id_fetches_devices_then_dispatches(make_c
 async def test_update_follows_a_switch_to_another_car(make_coord) -> None:
     coord = make_coord()
     # The combined request still names the old car's ID; devices now shows the new one
-    q = AsyncMock(side_effect=[
-        {"devices": [_ev("NEW")], "flexPlannedDispatches": []},
-        {"flexPlannedDispatches": DISPATCHES[:1]},
-    ])
+    q = AsyncMock(
+        side_effect=[
+            {"devices": [_ev("NEW")], "flexPlannedDispatches": []},
+            {"flexPlannedDispatches": DISPATCHES[:1]},
+        ]
+    )
     with patch.object(coord, "async_graphql_query", q):
         out = await coord._async_update_data()
     assert q.await_args_list[1].args == (QUERY_DISPATCHES, {"deviceId": "NEW"})
@@ -1108,21 +1383,38 @@ async def test_update_follows_a_switch_to_another_car(make_coord) -> None:
 
 async def test_update_recovers_when_the_stored_id_is_rejected(make_coord) -> None:
     coord = make_coord()
-    q = AsyncMock(side_effect=[
-        UpdateFailed("GraphQL errors: Unable to find device for given account."),
-        {"devices": [_ev("NEW")]},
-        {"flexPlannedDispatches": []},
-    ])
+    q = AsyncMock(
+        side_effect=[
+            UpdateFailed("GraphQL errors: Unable to find device for given account."),
+            {"devices": [_ev("NEW")]},
+            {"flexPlannedDispatches": []},
+        ]
+    )
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
-    assert [c.args[0] for c in q.await_args_list] == [QUERY_EV_DATA_WITH_DISPATCHES, QUERY_EV_DATA, QUERY_DISPATCHES]
+    assert [c.args[0] for c in q.await_args_list] == [
+        QUERY_EV_DATA_WITH_DISPATCHES,
+        QUERY_EV_DATA,
+        QUERY_DISPATCHES,
+    ]
     assert coord.device_id == "NEW"
 
 
-async def test_update_treats_an_account_with_no_ev_as_having_no_devices(make_coord) -> None:
+async def test_update_treats_an_account_with_no_ev_as_having_no_devices(
+    make_coord,
+) -> None:
     """Energy-only customers: Kraken has no device to find, which is not a failure."""
-    coord = make_coord(data={**{k: v for k, v in BASE_DATA.items() if k != "device_id"}, "token_expiry": int(time.time()) + 10_000})
-    q = AsyncMock(side_effect=UpdateFailed("GraphQL errors: Unable to find device for given account."))
+    coord = make_coord(
+        data={
+            **{k: v for k, v in BASE_DATA.items() if k != "device_id"},
+            "token_expiry": int(time.time()) + 10_000,
+        }
+    )
+    q = AsyncMock(
+        side_effect=UpdateFailed(
+            "GraphQL errors: Unable to find device for given account."
+        )
+    )
     with patch.object(coord, "async_graphql_query", q):
         data = await coord._async_update_data()
     assert data["devices"] == []
@@ -1134,15 +1426,24 @@ async def test_update_treats_an_account_with_no_ev_as_having_no_devices(make_coo
     assert coord.ev_device_id is None
 
 
-async def test_update_still_fails_on_other_graphql_errors_with_no_stored_device(make_coord) -> None:
-    coord = make_coord(data={**{k: v for k, v in BASE_DATA.items() if k != "device_id"}, "token_expiry": int(time.time()) + 10_000})
+async def test_update_still_fails_on_other_graphql_errors_with_no_stored_device(
+    make_coord,
+) -> None:
+    coord = make_coord(
+        data={
+            **{k: v for k, v in BASE_DATA.items() if k != "device_id"},
+            "token_expiry": int(time.time()) + 10_000,
+        }
+    )
     q = AsyncMock(side_effect=UpdateFailed("GraphQL errors: Something else"))
     with patch.object(coord, "async_graphql_query", q):
         with pytest.raises(UpdateFailed, match="Something else"):
             await coord._async_update_data()
 
 
-async def test_update_with_a_stored_device_that_has_gone_ends_up_with_no_ev(make_coord) -> None:
+async def test_update_with_a_stored_device_that_has_gone_ends_up_with_no_ev(
+    make_coord,
+) -> None:
     coord = make_coord()
     err = UpdateFailed("GraphQL errors: Unable to find device for given account.")
     with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=[err, err])):
@@ -1167,7 +1468,9 @@ async def test_update_without_an_ev_has_no_dispatches(make_coord, snapshot) -> N
     data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data=data)
     before = dict(coord._entry.data)
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=snapshot)) as q:
+    with patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value=snapshot)
+    ) as q:
         out = await coord._async_update_data()
     q.assert_awaited_once_with(QUERY_EV_DATA, {"accountNumber": ACCOUNT})
     assert out["plannedDispatches"] == []
@@ -1176,10 +1479,16 @@ async def test_update_without_an_ev_has_no_dispatches(make_coord, snapshot) -> N
     assert coord.device_id is None
 
 
-async def test_update_leaves_the_entry_alone_when_the_car_is_unchanged(make_coord) -> None:
+async def test_update_leaves_the_entry_alone_when_the_car_is_unchanged(
+    make_coord,
+) -> None:
     coord = make_coord()
     before = dict(coord._entry.data)
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": [_ev("DEV1")], "flexPlannedDispatches": []})) as q:
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"devices": [_ev("DEV1")], "flexPlannedDispatches": []}),
+    ) as q:
         await coord._async_update_data()
     q.assert_awaited_once()
     assert dict(coord._entry.data) == before
@@ -1207,35 +1516,63 @@ async def test_drops_ocpp_connection_once_e_on_removes_it(make_coord, caplog) ->
 async def test_drops_ocpp_connection_on_the_devices_only_query_too(make_coord) -> None:
     data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
-    q = AsyncMock(side_effect=[
-        UpdateFailed("GraphQL errors: Cannot query field 'ocppConnection' on type 'Query'."),
-        {"devices": []},
-    ])
+    q = AsyncMock(
+        side_effect=[
+            UpdateFailed(
+                "GraphQL errors: Cannot query field 'ocppConnection' on type 'Query'."
+            ),
+            {"devices": []},
+        ]
+    )
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
-    assert [c.args[0] for c in q.await_args_list] == [QUERY_EV_DATA, QUERY_EV_DATA_NO_OCPP]
+    assert [c.args[0] for c in q.await_args_list] == [
+        QUERY_EV_DATA,
+        QUERY_EV_DATA_NO_OCPP,
+    ]
 
 
 def test_no_ocpp_queries_differ_only_by_ocpp_connection() -> None:
-    assert "ocppConnection" in QUERY_EV_DATA and "ocppConnection" in QUERY_EV_DATA_WITH_DISPATCHES
+    assert (
+        "ocppConnection" in QUERY_EV_DATA
+        and "ocppConnection" in QUERY_EV_DATA_WITH_DISPATCHES
+    )
     assert "ocppConnection" not in QUERY_EV_DATA_NO_OCPP
     assert "ocppConnection" not in QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP
     assert "flexPlannedDispatches" in QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP
 
 
-async def test_still_fetches_dispatches_when_combined_query_fails_for_the_same_car(make_coord) -> None:
+async def test_still_fetches_dispatches_when_combined_query_fails_for_the_same_car(
+    make_coord,
+) -> None:
     coord = make_coord()
     assert coord.device_id == "DEV1"
-    disp = {"flexPlannedDispatches": [{"start": "2026-12-03T23:30:00+00:00", "end": "2026-12-04T04:00:00+00:00", "type": "SMART", "energyAddedKwh": 30}]}
-    q = AsyncMock(side_effect=[
-        UpdateFailed("GraphQL errors: transient upstream error"),
-        {"devices": [_ev("DEV1")]},
-        disp,
-    ])
-    with patch.object(coord, "async_graphql_query", q), patch.object(coord, "_remember_device_id") as remember:
+    disp = {
+        "flexPlannedDispatches": [
+            {
+                "start": "2026-12-03T23:30:00+00:00",
+                "end": "2026-12-04T04:00:00+00:00",
+                "type": "SMART",
+                "energyAddedKwh": 30,
+            }
+        ]
+    }
+    q = AsyncMock(
+        side_effect=[
+            UpdateFailed("GraphQL errors: transient upstream error"),
+            {"devices": [_ev("DEV1")]},
+            disp,
+        ]
+    )
+    with (
+        patch.object(coord, "async_graphql_query", q),
+        patch.object(coord, "_remember_device_id") as remember,
+    ):
         data = await coord._async_update_data()
     assert [c.args[0] for c in q.await_args_list] == [
-        QUERY_EV_DATA_WITH_DISPATCHES, QUERY_EV_DATA, QUERY_DISPATCHES,
+        QUERY_EV_DATA_WITH_DISPATCHES,
+        QUERY_EV_DATA,
+        QUERY_DISPATCHES,
     ]
     assert len(data["plannedDispatches"]) == 1
     remember.assert_not_called()
@@ -1258,9 +1595,16 @@ async def test_device_make_and_model_follow_a_car_switch(hass, make_coord) -> No
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
     device = registry.async_get(device.id)
-    assert (device.name, device.manufacturer, device.model) == ("Driveway", "Skoda", "Enyaq")
+    assert (device.name, device.manufacturer, device.model) == (
+        "Driveway",
+        "Skoda",
+        "Enyaq",
+    )
 
-    with patch.object(registry, "async_update_device") as update, patch.object(coord, "async_graphql_query", q):
+    with (
+        patch.object(registry, "async_update_device") as update,
+        patch.object(coord, "async_graphql_query", q),
+    ):
         await coord._async_update_data()
     update.assert_not_called()  # nothing written when it already matches
 
@@ -1273,12 +1617,23 @@ async def test_device_sync_ignores_other_entries_devices(hass, make_coord) -> No
     other.add_to_hass(hass)
     registry = dr.async_get(hass)
     stranger = registry.async_get_or_create(
-        config_entry_id=other.entry_id, identifiers={("other", ACCOUNT)}, manufacturer="X", model="Y"
+        config_entry_id=other.entry_id,
+        identifiers={("other", ACCOUNT)},
+        manufacturer="X",
+        model="Y",
     )
-    q = AsyncMock(return_value={"devices": [{**_ev("DEV1"), "make": "Skoda"}], "flexPlannedDispatches": []})
+    q = AsyncMock(
+        return_value={
+            "devices": [{**_ev("DEV1"), "make": "Skoda"}],
+            "flexPlannedDispatches": [],
+        }
+    )
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()  # no device of ours yet: nothing to update
-    assert (registry.async_get(stranger.id).manufacturer, registry.async_get(stranger.id).model) == ("X", "Y")
+    assert (
+        registry.async_get(stranger.id).manufacturer,
+        registry.async_get(stranger.id).model,
+    ) == ("X", "Y")
 
 
 async def test_device_info_describes_the_vehicle(make_coord) -> None:
@@ -1286,23 +1641,39 @@ async def test_device_info_describes_the_vehicle(make_coord) -> None:
     coord.data = {
         "devices": [
             {"deviceType": "HEAT_PUMP", "name": "Pump"},
-            {"deviceType": "ELECTRIC_VEHICLES", "name": "My EV", "id": "ev-1", "make": "Tesla", "model": "Model 3"},
+            {
+                "deviceType": "ELECTRIC_VEHICLES",
+                "name": "My EV",
+                "id": "ev-1",
+                "make": "Tesla",
+                "model": "Model 3",
+            },
             {"deviceType": "ELECTRIC_VEHICLES", "name": "Second", "id": "ev-2"},
         ],
     }
     info = coord.device_info
     assert info["identifiers"] == {(DOMAIN, ACCOUNT)}
-    assert (info["name"], info["manufacturer"], info["model"]) == ("My EV", "Tesla", "Model 3")
+    assert (info["name"], info["manufacturer"], info["model"]) == (
+        "My EV",
+        "Tesla",
+        "Model 3",
+    )
     assert info["configuration_url"] == "https://home.eonnext.com"
     assert coord.ev_device_id == "ev-1"
 
 
 @pytest.mark.parametrize("data", [None, {}, {"devices": None}, {"devices": []}])
-async def test_device_info_falls_back_when_there_is_nothing_yet(make_coord, data) -> None:
+async def test_device_info_falls_back_when_there_is_nothing_yet(
+    make_coord, data
+) -> None:
     coord = make_coord()
     coord.data = data
     info = coord.device_info
-    assert (info["name"], info["manufacturer"], info["model"]) == ("E.ON Next EV", "E.ON Next", None)
+    assert (info["name"], info["manufacturer"], info["model"]) == (
+        "E.ON Next EV",
+        "E.ON Next",
+        None,
+    )
     assert coord.ev_device_id is None
 
 
@@ -1401,7 +1772,9 @@ async def test_a_failed_first_refresh_still_closes_the_session(
 async def test_a_failed_platform_unload_keeps_the_entry_data(hass) -> None:
     entry = _integration_entry(hass)
     hass.data[DOMAIN] = {entry.entry_id: "data"}
-    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)) as unload:
+    with patch.object(
+        hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)
+    ) as unload:
         assert await integration.async_unload_entry(hass, entry) is False
     unload.assert_awaited_once_with(entry, integration.PLATFORMS)
     assert hass.data[DOMAIN] == {entry.entry_id: "data"}
@@ -1416,7 +1789,9 @@ async def test_the_entry_reloads_only_when_its_options_change(
 
     with patch.object(hass.config_entries, "async_reload", AsyncMock()) as reload:
         # A token refresh changes the data, which must not reload the entry
-        hass.config_entries.async_update_entry(entry, data={**entry.data, "token": "new"})
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "token": "new"}
+        )
         await hass.async_block_till_done()
         reload.assert_not_awaited()
 
@@ -1443,10 +1818,14 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     assert data.ev.hass is hass
     assert data.tariffs.account_number == ACCOUNT
     assert data.consumption.account_number == ACCOUNT
-    assert hass.states.get("sensor.e_on_next_energy_electricity_current_rate") is not None
+    assert (
+        hass.states.get("sensor.e_on_next_energy_electricity_current_rate") is not None
+    )
     # The statistics import is a named background task, and a do-nothing listener keeps
     # its coordinator polling even when no entity listens
-    assert f"{DOMAIN}_consumption_import" in [c.args[3] for c in background.call_args_list if len(c.args) > 3]
+    assert f"{DOMAIN}_consumption_import" in [
+        c.args[3] for c in background.call_args_list if len(c.args) > 3
+    ]
     assert integration._noop in [cb for cb, _ in data.consumption._listeners.values()]
     await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1455,17 +1834,29 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     ("error", "strict", "expected"),
     [
         # no "expired" in the message: never a token expiry, strict or not
-        ({"message": "Bad token", "extensions": {"errorCode": "KT-CT-1124"}}, True, False),
+        (
+            {"message": "Bad token", "extensions": {"errorCode": "KT-CT-1124"}},
+            True,
+            False,
+        ),
         ({"message": "Bad token"}, False, False),
         ({}, False, False),
         ({"message": None}, True, False),
         # lenient (queries): any "expired" message counts
         ({"message": "The boost window has EXPIRED."}, False, True),
         # strict (mutations): needs the token code, or "jwt" / "token" in the message
-        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-1124"}}, True, True),
+        (
+            {"message": "Offer expired", "extensions": {"errorCode": "KT-CT-1124"}},
+            True,
+            True,
+        ),
         ({"message": "JWT expired"}, True, True),
         ({"message": "Token expired"}, True, True),
-        ({"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}}, True, False),
+        (
+            {"message": "Offer expired", "extensions": {"errorCode": "KT-CT-4321"}},
+            True,
+            False,
+        ),
         ({"message": "Offer expired", "extensions": None}, True, False),
         ({"message": "Offer expired"}, True, False),
     ],
@@ -1475,15 +1866,25 @@ def test_is_token_expiry(error, strict, expected) -> None:
 
 
 def test_a_malformed_validation_error_does_not_hide_the_ones_after_it() -> None:
-    error = {"message": "Bad.", "extensions": {"validationErrors": [
-        "not a dict", {"inputPath": ["x"]}, {"message": "Second.", "path": ["input", "time"]},
-    ]}}
+    error = {
+        "message": "Bad.",
+        "extensions": {
+            "validationErrors": [
+                "not a dict",
+                {"inputPath": ["x"]},
+                {"message": "Second.", "path": ["input", "time"]},
+            ]
+        },
+    }
     assert coord_mod._describe_graphql_error(error) == "Bad. (input.time: Second.)"
 
 
 @pytest.mark.parametrize("path", ["input.time", ("input", "time"), None, []])
 def test_a_validation_path_that_is_not_a_non_empty_list_is_left_out(path) -> None:
-    error = {"message": "Bad.", "extensions": {"validationErrors": [{"message": "Why.", "inputPath": path}]}}
+    error = {
+        "message": "Bad.",
+        "extensions": {"validationErrors": [{"message": "Why.", "inputPath": path}]},
+    }
     assert coord_mod._describe_graphql_error(error) == "Bad. (Why.)"
 
 
@@ -1492,7 +1893,9 @@ def test_legacy_keys_leave_unknown_values_as_none() -> None:
         "deviceType": "ELECTRIC_VEHICLES",
         "preferences": {"schedules": [{"dayOfWeek": "SATURDAY", "max": 80}]},
     }
-    legacy = coord_mod._with_legacy_keys({"devices": [ev], "flexPlannedDispatches": [{"start": "s"}]})
+    legacy = coord_mod._with_legacy_keys(
+        {"devices": [ev], "flexPlannedDispatches": [{"start": "s"}]}
+    )
     assert legacy["registeredKrakenflexDevice"]["status"] is None
     assert legacy["vehicleChargingPreferences"] == {
         "weekdayTargetTime": None,
@@ -1506,11 +1909,18 @@ def test_legacy_keys_leave_unknown_values_as_none() -> None:
 def test_legacy_preferences_exist_when_only_the_weekday_schedule_is_set() -> None:
     ev = {
         "deviceType": "ELECTRIC_VEHICLES",
-        "preferences": {"schedules": [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": 90}]},
+        "preferences": {
+            "schedules": [{"dayOfWeek": "MONDAY", "time": "07:00:00", "max": 90}]
+        },
     }
     prefs = coord_mod._with_legacy_keys({"devices": [ev]})["vehicleChargingPreferences"]
     assert (prefs["weekdayTargetTime"], prefs["weekendTargetTime"]) == ("07:00", None)
-    assert coord_mod._with_legacy_keys({"devices": [{"deviceType": "ELECTRIC_VEHICLES"}]})["vehicleChargingPreferences"] is None
+    assert (
+        coord_mod._with_legacy_keys({"devices": [{"deviceType": "ELECTRIC_VEHICLES"}]})[
+            "vehicleChargingPreferences"
+        ]
+        is None
+    )
 
 
 # ── Mutation-testing gaps in the coordinator ───────────────────────────────────
@@ -1522,14 +1932,24 @@ async def test_set_preferences_without_a_device_id_says_why(make_coord) -> None:
     coord.data = {"devices": []}
     with pytest.raises(HomeAssistantError) as err:
         await coord.async_set_preferences("07:00", 90)
-    assert str(err.value) == "Can't set charging preferences: the EV's device ID isn't known yet"
+    assert (
+        str(err.value)
+        == "Can't set charging preferences: the EV's device ID isn't known yet"
+    )
 
 
-async def test_ocpp_removal_is_remembered_and_logged_with_the_cause(make_coord, caplog) -> None:
+async def test_ocpp_removal_is_remembered_and_logged_with_the_cause(
+    make_coord, caplog
+) -> None:
     coord = make_coord()
     removed = UpdateFailed("Cannot query field 'ocppConnection' on type 'Query'.")
-    with caplog.at_level(logging.WARNING), patch.object(
-        coord, "async_graphql_query", AsyncMock(side_effect=[removed, {"devices": []}])
+    with (
+        caplog.at_level(logging.WARNING),
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(side_effect=[removed, {"devices": []}]),
+        ),
     ):
         await coord._async_query_ev(False, {})
     assert coord._ocpp_supported is False
@@ -1543,30 +1963,43 @@ async def test_ocpp_removal_is_remembered_and_logged_with_the_cause(make_coord, 
     ("with_dispatches", "expected"),
     [(True, QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP), (False, QUERY_EV_DATA_NO_OCPP)],
 )
-async def test_the_no_ocpp_query_is_sent_with_the_variables(make_coord, with_dispatches, expected) -> None:
+async def test_the_no_ocpp_query_is_sent_with_the_variables(
+    make_coord, with_dispatches, expected
+) -> None:
     coord = make_coord()
     coord._ocpp_supported = False
     q = AsyncMock(return_value={"ok": 1})
     with patch.object(coord, "async_graphql_query", q):
-        assert await coord._async_query_ev(with_dispatches, {"deviceId": "D"}) == {"ok": 1}
+        assert await coord._async_query_ev(with_dispatches, {"deviceId": "D"}) == {
+            "ok": 1
+        }
     q.assert_awaited_once_with(expected, {"deviceId": "D"})
 
 
-async def test_a_failed_combined_query_is_logged_before_refetching(make_coord, caplog) -> None:
+async def test_a_failed_combined_query_is_logged_before_refetching(
+    make_coord, caplog
+) -> None:
     coord = make_coord()
-    q = AsyncMock(side_effect=[
-        UpdateFailed("GraphQL errors: transient"),
-        {"devices": [_ev("DEV1")], "flexPlannedDispatches": []},
-    ])
+    q = AsyncMock(
+        side_effect=[
+            UpdateFailed("GraphQL errors: transient"),
+            {"devices": [_ev("DEV1")], "flexPlannedDispatches": []},
+        ]
+    )
     with caplog.at_level(logging.DEBUG), patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
-    assert "Combined EV query failed (GraphQL errors: transient); refetching devices" in caplog.messages
+    assert (
+        "Combined EV query failed (GraphQL errors: transient); refetching devices"
+        in caplog.messages
+    )
 
 
 async def test_update_without_an_ev_adds_an_empty_dispatch_list(make_coord) -> None:
     data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
     coord = make_coord(data=data)
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"devices": []})):
+    with patch.object(
+        coord, "async_graphql_query", AsyncMock(return_value={"devices": []})
+    ):
         out = await coord._async_update_data()
     assert out["flexPlannedDispatches"] == []
 
@@ -1588,7 +2021,9 @@ async def test_a_car_without_a_make_is_filed_under_e_on_next(hass, make_coord) -
     assert registry.async_get(device.id).manufacturer == "E.ON Next"
 
 
-async def test_the_repair_names_an_unnamed_vehicle_generically(hass, make_coord) -> None:
+async def test_the_repair_names_an_unnamed_vehicle_generically(
+    hass, make_coord
+) -> None:
     from homeassistant.helpers import issue_registry as ir
 
     coord = make_coord()
@@ -1597,7 +2032,9 @@ async def test_the_repair_names_an_unnamed_vehicle_generically(hass, make_coord)
     q = AsyncMock(return_value={"devices": [ev], "flexPlannedDispatches": []})
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}")
+    issue = ir.async_get(hass).async_get_issue(
+        DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}"
+    )
     assert issue.translation_placeholders["vehicle"] == "your vehicle"
 
 
@@ -1613,7 +2050,9 @@ async def test_a_mutation_stays_a_mutation_after_an_expiry_retry(make_coord) -> 
     coord = make_coord()
     expired = {"errors": [{"message": "JWT has expired"}]}
     other = {"errors": [{"message": "nope"}]}
-    coord._session = FakeSession(FakeResponse(200, json_data=expired), FakeResponse(200, json_data=other))
+    coord._session = FakeSession(
+        FakeResponse(200, json_data=expired), FakeResponse(200, json_data=other)
+    )
     with patch.object(coord, "_do_token_refresh", AsyncMock()):
         with pytest.raises(UpdateFailed, match="^GraphQL mutation failed: nope$"):
             await coord.async_graphql_mutation("m", {})
@@ -1630,7 +2069,9 @@ class _KrakenEV(FakeKraken):
         if "GetEVData" in query:
             if not self.ev_linked:
                 # Energy-only account: Kraken has no device to find
-                raise UpdateFailed("GraphQL errors: Unable to find device for given account.")
+                raise UpdateFailed(
+                    "GraphQL errors: Unable to find device for given account."
+                )
             return {"devices": [_ev()], "ocppConnection": None}
         if "GetDispatches" in query:
             return {"flexPlannedDispatches": []}
@@ -1687,7 +2128,9 @@ async def test_the_entry_reloads_when_an_ev_appears_on_an_energy_only_account(
         stored = hass.data[DOMAIN][entry.entry_id]
         assert stored.ev.has_ev is True
         assert stored.history is not None
-        registered = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        registered = er.async_entries_for_config_entry(
+            er.async_get(hass), entry.entry_id
+        )
         assert [e for e in registered if e.domain == "switch"]
 
 
@@ -1719,7 +2162,9 @@ async def test_setup_wires_up_the_charging_history_coordinator(
     assert f"{DOMAIN}_charging_history" in names
 
 
-async def test_a_gateway_timeout_on_an_odd_number_of_hours_splits_on_a_whole_hour(hass) -> None:
+async def test_a_gateway_timeout_on_an_odd_number_of_hours_splits_on_a_whole_hour(
+    hass,
+) -> None:
     from datetime import UTC, datetime
 
     from custom_components.eon_next_home import energy

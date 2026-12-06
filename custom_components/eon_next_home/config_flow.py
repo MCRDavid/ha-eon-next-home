@@ -1,4 +1,5 @@
 """Config flow for E.ON Next Home."""
+
 from __future__ import annotations
 
 import logging
@@ -52,7 +53,9 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> EonNextHomeOptionsFlow:
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> EonNextHomeOptionsFlow:
         """Return the options flow handler."""
         return EonNextHomeOptionsFlow()
 
@@ -99,9 +102,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data={**self._auth_data, CONF_ACCOUNT_NUMBER: account_number},
         )
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> FlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
         """Start reauth when the coordinator raises ConfigEntryAuthFailed."""
         return await self.async_step_reauth_confirm()
 
@@ -141,7 +142,9 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if not self._account_numbers:
-            auth_data = await self._try_authenticate(entry.data.get(CONF_API_KEY, ""), errors)
+            auth_data = await self._try_authenticate(
+                entry.data.get(CONF_API_KEY, ""), errors
+            )
             if auth_data is None:
                 return self.async_abort(reason=errors.get("base", "unknown"))
 

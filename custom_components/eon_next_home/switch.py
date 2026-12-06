@@ -1,4 +1,5 @@
 """Switch entities for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 import logging
@@ -45,10 +46,12 @@ async def async_setup_entry(
     """Set up E.ON Next EV switch entities."""
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
     if coordinator.has_ev:
-        async_add_entities([
-            EonNextEVBoostChargeSwitch(coordinator),
-            EonNextEVSmartControlSwitch(coordinator),
-        ])
+        async_add_entities(
+            [
+                EonNextEVBoostChargeSwitch(coordinator),
+                EonNextEVSmartControlSwitch(coordinator),
+            ]
+        )
 
 
 class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], SwitchEntity):
@@ -139,11 +142,15 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
             )
         except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
             self._rollback()
-            raise HomeAssistantError(f"Couldn't {verb} the boost charge: {err}") from err
+            raise HomeAssistantError(
+                f"Couldn't {verb} the boost charge: {err}"
+            ) from err
         await self.coordinator.async_request_refresh()
 
 
-class EonNextEVSmartControlSwitch(CoordinatorEntity[EonNextEVCoordinator], SwitchEntity):
+class EonNextEVSmartControlSwitch(
+    CoordinatorEntity[EonNextEVCoordinator], SwitchEntity
+):
     """Switch for E.ON's smart control of the EV (the app's pause/resume).
 
     ON  = E.ON plans and controls charging (normal).
@@ -215,5 +222,7 @@ class EonNextEVSmartControlSwitch(CoordinatorEntity[EonNextEVCoordinator], Switc
         except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
             self._optimistic_on = None
             self.async_write_ha_state()
-            raise HomeAssistantError(f"Couldn't {verb} E.ON smart charging: {err}") from err
+            raise HomeAssistantError(
+                f"Couldn't {verb} E.ON smart charging: {err}"
+            ) from err
         await self.coordinator.async_request_refresh()

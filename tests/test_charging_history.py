@@ -1,4 +1,5 @@
 """Tests for the charging history coordinator and its two sensors."""
+
 from __future__ import annotations
 
 import time
@@ -27,21 +28,45 @@ NOW = datetime(2026, 12, 4, 7, 0, tzinfo=UTC)
 
 # Shapes as E.ON returned them on 3 Dec 2026 (oldest first)
 SESSIONS = [
-    {"node": {"start": "2026-11-29T16:56:00+00:00", "end": "2026-11-30T06:15:00+00:00",
-              "stateOfChargeChange": "11.8", "stateOfChargeFinal": "80.3",
-              "energyAdded": {"value": "37.37", "unit": "KILOWATT_HOUR"}}},
-    {"node": {"start": "2026-12-03T19:30:00+00:00", "end": "2026-12-03T19:33:39+00:00",
-              "stateOfChargeChange": "0.0", "stateOfChargeFinal": "20.1",
-              "energyAdded": {"value": "0.0", "unit": "KILOWATT_HOUR"}}},
-    {"node": {"start": "2026-12-03T19:44:00+00:00", "end": "2026-12-03T19:49:38+00:00",
-              "stateOfChargeChange": "0.8", "stateOfChargeFinal": "20.9",
-              "energyAdded": {"value": "590", "unit": "WATT_HOUR"}}},
+    {
+        "node": {
+            "start": "2026-11-29T16:56:00+00:00",
+            "end": "2026-11-30T06:15:00+00:00",
+            "stateOfChargeChange": "11.8",
+            "stateOfChargeFinal": "80.3",
+            "energyAdded": {"value": "37.37", "unit": "KILOWATT_HOUR"},
+        }
+    },
+    {
+        "node": {
+            "start": "2026-12-03T19:30:00+00:00",
+            "end": "2026-12-03T19:33:39+00:00",
+            "stateOfChargeChange": "0.0",
+            "stateOfChargeFinal": "20.1",
+            "energyAdded": {"value": "0.0", "unit": "KILOWATT_HOUR"},
+        }
+    },
+    {
+        "node": {
+            "start": "2026-12-03T19:44:00+00:00",
+            "end": "2026-12-03T19:49:38+00:00",
+            "stateOfChargeChange": "0.8",
+            "stateOfChargeFinal": "20.9",
+            "energyAdded": {"value": "590", "unit": "WATT_HOUR"},
+        }
+    },
 ]
 
 
 def _history(sessions=SESSIONS, completed=None, device_type="ELECTRIC_VEHICLES"):
     return {
-        "devices": [{"id": "EV1", "deviceType": device_type, "chargingSessions": {"edges": sessions}}],
+        "devices": [
+            {
+                "id": "EV1",
+                "deviceType": device_type,
+                "chargingSessions": {"edges": sessions},
+            }
+        ],
         "completedDispatches": completed or [],
     }
 
@@ -98,11 +123,31 @@ def test_no_sessions(data) -> None:
 
 def test_completed_slots_in_the_last_24_hours() -> None:
     completed = [
-        {"start": "2026-12-03T21:30:00+00:00", "end": "2026-12-03T22:00:00+00:00", "delta": "-3.70", "meta": {"source": "unknown", "location": "AT_HOME"}},
-        {"start": "2026-12-03T21:00:00+00:00", "end": "2026-12-03T21:30:00+00:00", "delta": "-3.83", "meta": {"location": "AWAY"}},
+        {
+            "start": "2026-12-03T21:30:00+00:00",
+            "end": "2026-12-03T22:00:00+00:00",
+            "delta": "-3.70",
+            "meta": {"source": "unknown", "location": "AT_HOME"},
+        },
+        {
+            "start": "2026-12-03T21:00:00+00:00",
+            "end": "2026-12-03T21:30:00+00:00",
+            "delta": "-3.83",
+            "meta": {"location": "AWAY"},
+        },
         # Ended exactly 24 h ago: outside the window
-        {"start": "2026-12-03T06:30:00+00:00", "end": "2026-12-03T07:00:00+00:00", "delta": "-9", "meta": None},
-        {"start": "2026-12-04T06:00:00+00:00", "end": "2026-12-04T06:30:00+00:00", "delta": None, "meta": {}},
+        {
+            "start": "2026-12-03T06:30:00+00:00",
+            "end": "2026-12-03T07:00:00+00:00",
+            "delta": "-9",
+            "meta": None,
+        },
+        {
+            "start": "2026-12-04T06:00:00+00:00",
+            "end": "2026-12-04T06:30:00+00:00",
+            "delta": None,
+            "meta": {},
+        },
         {"start": "x", "end": "not a date", "delta": "-1"},
         {"start": "x", "end": "2026-12-04T06:30:00", "delta": "-1"},  # no offset
     ]
@@ -110,9 +155,24 @@ def test_completed_slots_in_the_last_24_hours() -> None:
     assert out == {
         "total_kwh": 7.53,
         "slots": [
-            {"start": "2026-12-03T21:00:00+00:00", "end": "2026-12-03T21:30:00+00:00", "energy_kwh": 3.83, "location": "away"},
-            {"start": "2026-12-03T21:30:00+00:00", "end": "2026-12-03T22:00:00+00:00", "energy_kwh": 3.7, "location": "at_home"},
-            {"start": "2026-12-04T06:00:00+00:00", "end": "2026-12-04T06:30:00+00:00", "energy_kwh": None, "location": None},
+            {
+                "start": "2026-12-03T21:00:00+00:00",
+                "end": "2026-12-03T21:30:00+00:00",
+                "energy_kwh": 3.83,
+                "location": "away",
+            },
+            {
+                "start": "2026-12-03T21:30:00+00:00",
+                "end": "2026-12-03T22:00:00+00:00",
+                "energy_kwh": 3.7,
+                "location": "at_home",
+            },
+            {
+                "start": "2026-12-04T06:00:00+00:00",
+                "end": "2026-12-04T06:30:00+00:00",
+                "energy_kwh": None,
+                "location": None,
+            },
         ],
     }
 
@@ -129,7 +189,12 @@ async def ev(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="A-1",
-        data={"account_number": "A-1", "api_key": "k", "token": "t", "token_expiry": int(time.time()) + 10_000},
+        data={
+            "account_number": "A-1",
+            "api_key": "k",
+            "token": "t",
+            "token_expiry": int(time.time()) + 10_000,
+        },
     )
     entry.add_to_hass(hass)
     c = coord_mod.EonNextEVCoordinator(hass, entry)
@@ -144,9 +209,14 @@ async def test_coordinator_polls_every_30_minutes(hass, ev) -> None:
 
 async def test_coordinator_fetches_and_parses(hass, ev) -> None:
     history = EonNextChargingHistoryCoordinator(hass, ev)
-    reply = _history(completed=[{"start": "a", "end": "2026-12-04T06:30:00+00:00", "delta": "-2"}])
-    with patch.object(ev, "async_graphql_query", AsyncMock(return_value=reply)) as q, patch(
-        "custom_components.eon_next_home.history.dt_util.utcnow", return_value=NOW
+    reply = _history(
+        completed=[{"start": "a", "end": "2026-12-04T06:30:00+00:00", "delta": "-2"}]
+    )
+    with (
+        patch.object(ev, "async_graphql_query", AsyncMock(return_value=reply)) as q,
+        patch(
+            "custom_components.eon_next_home.history.dt_util.utcnow", return_value=NOW
+        ),
     ):
         data = await history._async_update_data()
     q.assert_awaited_once_with(QUERY_CHARGING_HISTORY, {"accountNumber": "A-1"})
@@ -156,14 +226,18 @@ async def test_coordinator_fetches_and_parses(hass, ev) -> None:
 
 def test_query_asks_for_sessions_and_completed_dispatches() -> None:
     assert "chargingSessions(last: 10)" in QUERY_CHARGING_HISTORY
-    assert "completedDispatches(accountNumber: $accountNumber)" in QUERY_CHARGING_HISTORY
+    assert (
+        "completedDispatches(accountNumber: $accountNumber)" in QUERY_CHARGING_HISTORY
+    )
 
 
 # ── Sensors ─────────────────────────────────────────────────────────────────
 
 
 def _sensors(data):
-    history = SimpleNamespace(data=data, async_add_listener=lambda *a, **k: (lambda: None))
+    history = SimpleNamespace(
+        data=data, async_add_listener=lambda *a, **k: lambda: None
+    )
     ev = SimpleNamespace(account_number="A-1", device_info={})
     return EonNextLastSessionSensor(history, ev), EonNextCharged24hSensor(history, ev)
 
@@ -182,17 +256,30 @@ def test_sensors_with_data() -> None:
     }
     assert day.native_value == 7.53
     assert day.extra_state_attributes == {"slots": [{"start": "a"}]}
-    assert (last.unique_id, day.unique_id) == ("A-1_last_charging_session", "A-1_charged_last_24h")
+    assert (last.unique_id, day.unique_id) == (
+        "A-1_last_charging_session",
+        "A-1_charged_last_24h",
+    )
     assert (last.native_unit_of_measurement, day.device_class) == ("kWh", "energy")
 
 
 def test_last_session_skips_sessions_that_added_nothing() -> None:
     # Newest first: a plug-in blip that added nothing, then a real charge
     sessions = [
-        {"start": "2026-12-04T07:10:00+00:00", "end": "2026-12-04T07:12:00+00:00",
-         "energy_kwh": 0.0, "soc_change": 0.0, "soc_final": 95.0},
-        {"start": "2026-12-03T19:49:00+00:00", "end": "2026-12-04T04:00:00+00:00",
-         "energy_kwh": 58.4, "soc_change": 74.1, "soc_final": 95.0},
+        {
+            "start": "2026-12-04T07:10:00+00:00",
+            "end": "2026-12-04T07:12:00+00:00",
+            "energy_kwh": 0.0,
+            "soc_change": 0.0,
+            "soc_final": 95.0,
+        },
+        {
+            "start": "2026-12-03T19:49:00+00:00",
+            "end": "2026-12-04T04:00:00+00:00",
+            "energy_kwh": 58.4,
+            "soc_change": 74.1,
+            "soc_final": 95.0,
+        },
     ]
     last, _ = _sensors({"sessions": sessions})
     assert last.native_value == 58.4

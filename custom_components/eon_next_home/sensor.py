@@ -1,4 +1,5 @@
 """Sensor entities for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -277,14 +278,22 @@ class EonNextRateSensor(EonNextTariffEntity, SensorEntity):
         }
         if tariff.windows:
             current = tariff.window_at(now)
-            later = [w for w in tariff.upcoming(now) if w.start >= (current.end if current else now)]
+            later = [
+                w
+                for w in tariff.upcoming(now)
+                if w.start >= (current.end if current else now)
+            ]
             attrs.update(
                 {
                     "current_rate_ends": current.end.isoformat() if current else None,
                     "next_rate": later[0].rate if later else None,
                     "off_peak_rate": tariff.off_peak_rate,
                     "rates": [
-                        {"start": w.start.isoformat(), "end": w.end.isoformat(), "rate": w.rate}
+                        {
+                            "start": w.start.isoformat(),
+                            "end": w.end.isoformat(),
+                            "rate": w.rate,
+                        }
                         for w in tariff.upcoming(now)
                     ],
                 }
@@ -310,7 +319,9 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
         return self.tariff.standing_charge if self.tariff else None
 
 
-class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity):
+class EonNextDataUpToSensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity
+):
     """The end of the latest half-hour E.ON Next has supplied a reading for."""
 
     _attr_attribution = ATTRIBUTION
@@ -335,7 +346,9 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
         return (self.coordinator.data or {}).get(self.fuel)
 
 
-class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
+class _EonNextHistorySensor(
+    CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity
+):
     """Base for sensors fed by the charging history coordinator (EV device)."""
 
     _attr_attribution = ATTRIBUTION
@@ -376,7 +389,10 @@ class EonNextLastSessionSensor(_EonNextHistorySensor):
 
     def _latest(self) -> dict[str, Any]:
         sessions = self._sessions()
-        return next((s for s in sessions if s.get("energy_kwh")), sessions[0] if sessions else {})
+        return next(
+            (s for s in sessions if s.get("energy_kwh")),
+            sessions[0] if sessions else {},
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -431,7 +447,9 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 4
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "effective_rate")
         self._attr_name = "Electricity Effective Rate"
@@ -467,7 +485,9 @@ class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
     _attr_native_unit_of_measurement = CURRENCY
     _attr_suggested_display_precision = 2
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "smart_charge_planned_cost")
         self._attr_name = "Smart Charge Planned Cost"
@@ -502,12 +522,19 @@ class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
 def _priced(tariff: FuelTariff, dispatch: dict[str, Any]) -> dict[str, Any]:
     """One planned slot with its rate (GBP/kWh) and cost (GBP), None if unknown."""
     source = (dispatch.get("meta") or {}).get("source")
-    start = dt_util.parse_datetime(dispatch.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-    end = dt_util.parse_datetime(dispatch.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    start = dt_util.parse_datetime(
+        dispatch.get("start") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    end = dt_util.parse_datetime(
+        dispatch.get("end") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     kwh = _slot_kwh(dispatch.get("delta"))
     rate = None
     if start and end and start.tzinfo and end.tzinfo:
-        if source == DISPATCH_TYPE_SOURCES["SMART"] and tariff.off_peak_rate is not None:
+        if (
+            source == DISPATCH_TYPE_SOURCES["SMART"]
+            and tariff.off_peak_rate is not None
+        ):
             rate = tariff.off_peak_rate
         else:
             rate = _average_rate(tariff, start, end)
@@ -530,7 +557,11 @@ def _average_rate(tariff: FuelTariff, start: datetime, end: datetime) -> float |
     if end <= start:
         return tariff.rate_at(start)
     cuts = sorted(
-        {start, end, *(t for w in tariff.windows for t in (w.start, w.end) if start < t < end)}  # pragma: no mutate: start and end are in the set anyway
+        {
+            start,
+            end,
+            *(t for w in tariff.windows for t in (w.start, w.end) if start < t < end),
+        }  # pragma: no mutate: start and end are in the set anyway
     )
     total = 0.0
     for a, b in pairwise(cuts):
