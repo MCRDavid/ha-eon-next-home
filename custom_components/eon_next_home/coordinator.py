@@ -143,7 +143,9 @@ class RidesOutBlips:
     def _note_good_poll(self) -> None:
         self._good_at = dt_util.utcnow()
 
-    def _ride_out(self, err: UpdateFailed, harmless: tuple[str, ...], interval: timedelta) -> dict[str, Any]:
+    def _ride_out(
+        self, err: UpdateFailed, harmless: tuple[str, ...], interval: timedelta
+    ) -> dict[str, Any]:
         """The last data to keep showing for this error; re-raises it otherwise."""
         if (
             self.data is None

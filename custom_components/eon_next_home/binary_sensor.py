@@ -131,7 +131,10 @@ async def async_setup_entry(
         # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
-    entities += [EonNextReadingsStaleBinarySensor(data.consumption, fuel) for fuel in data.consumption.fuels]
+    entities += [
+        EonNextReadingsStaleBinarySensor(data.consumption, fuel)
+        for fuel in data.consumption.fuels
+    ]
     async_add_entities(entities)
 
 

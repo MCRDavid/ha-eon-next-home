@@ -480,7 +480,10 @@ async def test_failed_reimport_resumes(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_readings_stale_sensor(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Off while readings are fresh; on the moment the latest is 96 hours old, even if imports fail."""
     from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -488,7 +491,9 @@ async def test_readings_stale_sensor(
     freezer.move_to("2026-11-03T21:00:00+00:00")
     fake = FakeKraken()
     # Electricity up to 2 Nov 00:00 (a normal lag); no gas readings at all
-    fake.readings["electricity"] = _half_hours(datetime(2026, 10, 30, tzinfo=UTC), 48 * 3, 0.25, 24.355)
+    fake.readings["electricity"] = _half_hours(
+        datetime(2026, 10, 30, tzinfo=UTC), 48 * 3, 0.25, 24.355
+    )
     entry = await _setup(hass, fake)
     elec = "binary_sensor.e_on_next_energy_electricity_readings_stale"
     # Days pass in this test, so every coordinator polls: keep E.ON faked throughout
@@ -503,11 +508,18 @@ async def test_readings_stale_sensor(
         assert state.attributes["stale_after_hours"] == 96
         assert state.attributes["last_import_succeeded"] is True
         # Gas is supplied (it has a tariff) but E.ON has never sent a reading
-        assert hass.states.get("binary_sensor.e_on_next_energy_gas_readings_stale").state == "unknown"
+        assert (
+            hass.states.get("binary_sensor.e_on_next_energy_gas_readings_stale").state
+            == "unknown"
+        )
 
         # E.ON goes quiet and the next import fails: still available, still judged on the last reading
         data = hass.data[DOMAIN][entry.entry_id]
-        with patch.object(type(data.consumption), "_async_import_fuel", side_effect=UpdateFailed("down")):
+        with patch.object(
+            type(data.consumption),
+            "_async_import_fuel",
+            side_effect=UpdateFailed("down"),
+        ):
             await data.consumption.async_refresh()
             await hass.async_block_till_done()
         state = hass.states.get(elec)
@@ -525,7 +537,9 @@ async def test_readings_stale_sensor(
         assert hass.states.get(elec).state == "on"
 
         # New readings arrive: back off
-        fake.readings["electricity"] += _half_hours(datetime(2026, 11, 2, tzinfo=UTC), 48 * 3, 0.25, 24.355)
+        fake.readings["electricity"] += _half_hours(
+            datetime(2026, 11, 2, tzinfo=UTC), 48 * 3, 0.25, 24.355
+        )
         await data.consumption.async_refresh()
         await hass.async_block_till_done()
         state = hass.states.get(elec)
