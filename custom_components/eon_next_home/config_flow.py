@@ -39,6 +39,17 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
     }
 )
 
+API_KEY_PREFIX = "sk_live_"
+API_KEY_HELP_URL = (
+    "https://github.com/callumeveratt/ha-eon-next-home#getting-your-api-key"
+)
+DESCRIPTION_PLACEHOLDERS = {"key_help_url": API_KEY_HELP_URL}
+
+
+def normalise_api_key(api_key: str) -> str:
+    """Tidy a pasted API key: trim whitespace and stray quotes."""
+    return api_key.strip().strip("\"'").strip()
+
 
 class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for E.ON Next Home."""
@@ -74,6 +85,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=STEP_USER_DATA_SCHEMA,
             errors=errors,
+            description_placeholders=DESCRIPTION_PLACEHOLDERS,
         )
 
     async def async_step_account(
@@ -131,6 +143,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="reauth_confirm",
             data_schema=STEP_USER_DATA_SCHEMA,
             errors=errors,
+            description_placeholders=DESCRIPTION_PLACEHOLDERS,
         )
 
     async def async_step_reconfigure(
@@ -143,6 +156,9 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if not self._account_numbers:
             auth_data = await self._try_authenticate(entry.data.get(CONF_API_KEY, ""), errors)
             if auth_data is None:
+                # A stored key that fails the format check can't sign in either
+                if CONF_API_KEY in errors:
+                    return self.async_abort(reason="invalid_auth")
                 return self.async_abort(reason=errors.get("base", "unknown"))
 
         if user_input is not None:
@@ -181,7 +197,16 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, api_key: str, errors: dict[str, str]
     ) -> dict[str, Any] | None:
         """Validate the API key; return entry data, or None with errors filled in."""
-        api_key = api_key.strip()
+        api_key = normalise_api_key(api_key)
+        if "*" in api_key:
+            # E.ON shows an existing key with all but its start hidden
+            errors[CONF_API_KEY] = "masked_key"
+            return None
+        if not api_key.startswith(API_KEY_PREFIX):
+            # Catch common copy mistakes (a browser token, an account number)
+            # before asking E.ON Next, so the error can say what's wrong.
+            errors[CONF_API_KEY] = "invalid_key_format"
+            return None
         session = async_get_clientsession(self.hass)
         try:
             token, expiry = await async_obtain_token(session, api_key)
