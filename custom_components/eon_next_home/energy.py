@@ -10,7 +10,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -245,6 +245,8 @@ class Reading:
     end: datetime
     kwh: float
     cost: float | None  # GBP, VAT included, excluding standing charge
+    # Which property the reading is for, so each one's days are tracked separately
+    property_id: str = field(default="", compare=False)
 
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
@@ -265,14 +267,14 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
 
 @dataclass
 class DayTotal:
-    """Consumption and cost for one local calendar day."""
+    """Consumption and cost for one local calendar day, across every property."""
 
     day: date
     kwh: float = 0.0
     cost: float | None = 0.0  # None if any half-hour came without a cost
-    # Distinct (start, end) periods seen, so a day is only complete once every
-    # half-hour is in, however many properties or batches it was read across
-    periods: set[tuple[datetime, datetime]] = field(default_factory=set)
+    # Distinct (start, end) periods seen for each property, so a day only
+    # counts as complete for a property once every half-hour of it is in
+    periods: dict[str, set[tuple[datetime, datetime]]] = field(default_factory=dict)
 
     @property
     def start(self) -> datetime:
@@ -285,10 +287,10 @@ class DayTotal:
         """Local midnight at the end of the day (23 or 25 hours on when the clocks change)."""
         return dt_util.as_utc(dt_util.start_of_local_day(self.day + timedelta(days=1)))
 
-    @property
-    def is_complete(self) -> bool:
-        """Whether readings cover the whole day."""
-        covered = sum((end - start for start, end in self.periods), timedelta())
+    def is_complete_for(self, property_id: str) -> bool:
+        """Whether one property's readings cover the whole day."""
+        periods = self.periods.get(property_id, set())
+        covered = sum((end - start for start, end in periods), timedelta())
         return covered >= self.end - self.start
 
 
@@ -301,12 +303,30 @@ def _tally_days(days: dict[date, DayTotal], readings: list[Reading]) -> None:
         total.cost = (
             None if total.cost is None or reading.cost is None else total.cost + reading.cost
         )
-        total.periods.add((reading.start, reading.end))
+        total.periods.setdefault(reading.property_id, set()).add((reading.start, reading.end))
 
 
 def _latest_complete_day(days: dict[date, DayTotal]) -> DayTotal | None:
-    """Return the most recent day that every half-hour has been read for."""
-    return next((days[d] for d in sorted(days, reverse=True) if days[d].is_complete), None)
+    """Return the most recent day that every property has a whole day of readings for.
+
+    With more than one property on the account (say the old and new home
+    after moving), one can be a day ahead of the other, so a day only counts
+    once it is complete for each property that has a complete day in these
+    readings. A property with no complete day at all (just started, or its
+    supply ended part-way through a day) can't hold the others back.
+    """
+    properties = {p for total in days.values() for p in total.periods}
+    tracked = {
+        p for p in properties if any(total.is_complete_for(p) for total in days.values())
+    }
+    return next(
+        (
+            days[d]
+            for d in sorted(days, reverse=True)
+            if tracked and all(days[d].is_complete_for(p) for p in tracked)
+        ),
+        None,
+    )
 
 
 def _floor_hour(when: datetime) -> datetime:
@@ -549,7 +569,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
                     chunk = await self._async_refetch_by_day(
                         property_id, fuel, chunk_start, chunk_end
                     )
-                readings += chunk
+                readings += [replace(r, property_id=property_id) for r in chunk]
             yield chunk_end, readings
             chunk_start = chunk_end
             if chunk_start < end:
