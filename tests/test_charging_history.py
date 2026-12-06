@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -23,7 +23,7 @@ from custom_components.eon_next_home.sensor import (
     EonNextLastSessionSensor,
 )
 
-NOW = datetime(2026, 12, 4, 7, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 4, 7, 0, tzinfo=UTC)
 
 # Shapes as E.ON returned them on 3 Dec 2026 (oldest first)
 SESSIONS = [
