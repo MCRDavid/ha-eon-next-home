@@ -8,3 +8,36 @@ source_paths = [
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
 also_copy = ["pytest.ini", "custom_components/", "tests/"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 88
+extend-exclude = ["scripts/probe"]
+
+[tool.ruff.lint]
+# Subset of Home Assistant core's ruleset that matters for a custom integration.
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort (import layout)
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "C4",       # comprehensions
+    "SIM",      # simplify
+    "RUF",      # ruff-specific
+    "PL",       # pylint
+    "ASYNC",    # blocking calls in async code
+    "TID",      # banned relative-import patterns
+    "PT",       # pytest style
+]
+ignore = [
+    "E501",     # line length is the formatter's job
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004",  # complexity / magic numbers
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]
+
+[tool.ruff.lint.per-file-ignores]
+# Pytest idioms: fixtures shadow as arguments, local imports patch lazily.
+"tests/**" = ["F811", "PLC0415", "SIM117", "RUF043", "PT006", "PT018"]
