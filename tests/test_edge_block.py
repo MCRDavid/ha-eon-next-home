@@ -8,7 +8,8 @@ from aiohttp import web
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.eon_next_home import auth, coordinator as coord_mod
+from custom_components.eon_next_home import auth
+from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home.const import DOMAIN
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -24,11 +25,12 @@ from .const import ATTRIBUTION, DOMAIN
 from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import (
     CURRENCY,
+    DayTotal,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
 )
-from .energy_entity import EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
 
 
@@ -175,9 +177,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV and energy sensor entities."""
     data: EonNextData = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SensorEntity] = [
-        EonNextEVSensor(data.ev, description) for description in SENSOR_DESCRIPTIONS
-    ]
+    entities: list[SensorEntity] = []
+    if data.ev.has_ev:
+        entities += [
+            EonNextEVSensor(data.ev, description) for description in SENSOR_DESCRIPTIONS
+        ]
     if data.history is not None:
         entities += [
             EonNextLastSessionSensor(data.history, data.ev),
@@ -188,7 +192,13 @@ async def async_setup_entry(
             EonNextRateSensor(data.tariffs, fuel),
             EonNextStandingChargeSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
+            EonNextPreviousDayConsumptionSensor(data.consumption, fuel),
+            EonNextPreviousDayCostSensor(data.consumption, fuel),
         ]
+    electricity = (data.tariffs.data or {}).get("electricity")
+    if electricity and electricity.off_peak_rate is not None:
+        # Only with a cheaper rate to fall back on, like Electricity Cheap Rate
+        entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
 
@@ -325,6 +335,100 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
         return (self.coordinator.data or {}).get(self.fuel)
 
 
+class _EonNextPreviousDaySensor(CoordinatorEntity[EonNextConsumptionCoordinator], RestoreSensor):
+    """Base for a total over the latest whole day E.ON Next has readings for.
+
+    Readings arrive 1-2 days late, so this is usually yesterday or the day
+    before: the `date` attribute says which. The import runs in the
+    background after a restart, so until it finishes the sensor shows the
+    value and day it had before.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _restored_attrs = ("date", "start", "end")
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str, kind: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"{fuel.capitalize()} Previous Day {kind.capitalize()}"
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_previous_day_{kind}"
+        self._attr_device_info = coordinator.device_info
+        self._restored_value: float | None = None
+        self._restored: dict[str, Any] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Bring back the last value until the first import since starting finishes."""
+        await super().async_added_to_hass()
+        state = await self.async_get_last_state()
+        data = await self.async_get_last_sensor_data()
+        if state is None or data is None or "date" not in state.attributes:
+            return
+        self._restored_value = data.native_value
+        self._restored = {k: state.attributes.get(k) for k in self._restored_attrs}
+
+    @property
+    def day(self) -> DayTotal | None:
+        """The latest whole day of readings for this fuel."""
+        return self.coordinator.previous_day.get(self.fuel)
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the day's total, or the restored one until there is one."""
+        day = self.day
+        return self._restored_value if day is None else self._value(day)
+
+    def _value(self, day: DayTotal) -> float | None:
+        raise NotImplementedError
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Which day the total is for."""
+        day = self.day
+        if day is None:
+            return self._restored
+        return {
+            "date": day.day.isoformat(),
+            "start": day.start.isoformat(),
+            "end": day.end.isoformat(),
+        }
+
+
+class EonNextPreviousDayConsumptionSensor(_EonNextPreviousDaySensor):
+    """kWh used on the latest whole day of readings."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "consumption")
+        self._attr_icon = "mdi:meter-gas" if fuel == "gas" else "mdi:meter-electric"
+
+    def _value(self, day: DayTotal) -> float | None:
+        """Return the day's consumption."""
+        return round(day.kwh, 3)
+
+
+class EonNextPreviousDayCostSensor(_EonNextPreviousDaySensor):
+    """What E.ON Next charged for the latest whole day, excluding the standing charge."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_icon = "mdi:cash"
+    _attr_native_unit_of_measurement = CURRENCY
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "cost")
+
+    def _value(self, day: DayTotal) -> float | None:
+        """Return the day's cost, or None if E.ON Next didn't cost every half-hour."""
+        return None if day.cost is None else round(day.cost, 4)
+
+
 class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
     """Base for sensors fed by the charging history coordinator (EV device)."""
 
@@ -406,3 +510,37 @@ class EonNextCharged24hSensor(_EonNextHistorySensor):
         """Every completed slot, with where the car was (at_home / away)."""
         completed = (self.coordinator.data or {}).get("completed") or {}
         return {"slots": completed.get("slots") or []}
+
+
+class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
+    """The electricity rate the whole home is actually paying right now.
+
+    The same as Electricity Current Rate, except while one of E.ON's
+    smart-charging slots is running: then it's the off-peak rate, which E.ON
+    charges for the whole home on Next Drive Smart. Use it to price usage.
+    """
+
+    _attr_icon = "mdi:currency-gbp"
+    _attr_native_unit_of_measurement = f"{CURRENCY}/{UnitOfEnergy.KILO_WATT_HOUR}"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 4
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, ev, "effective_rate")
+        self._attr_name = "Electricity Effective Rate"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the rate being charged now."""
+        tariff = self.tariff
+        if not tariff:
+            return None
+        if self.cheap_reason() == "smart_charge_slot":
+            return tariff.off_peak_rate
+        return tariff.rate_at(dt_util.utcnow())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
+        return {"reason": self.cheap_reason()}

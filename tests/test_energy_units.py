@@ -7,7 +7,7 @@ as a failing test rather than slipping through.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -22,6 +22,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
+from test_energy import ACCOUNT, FakeKraken, _half_hours, _hourly, _no_sleep, _setup
 
 from custom_components.eon_next_home import energy
 from custom_components.eon_next_home.const import (
@@ -52,9 +53,6 @@ from custom_components.eon_next_home.energy import (
     statistic_id,
 )
 
-from test_energy import ACCOUNT, FakeKraken, _half_hours, _hourly, _no_sleep, _setup
-
-UTC = timezone.utc
 T0 = datetime(2026, 10, 1, tzinfo=UTC)
 
 
@@ -467,7 +465,7 @@ async def test_query_measurements_follows_pages_and_sends_the_right_variables(ha
     start, end = T0, T0 + timedelta(days=1)
     n = [_node(T0 + timedelta(minutes=30 * i)) for i in range(4)]
     n_bad = {**_node(T0), "value": None}
-    ev = _ev(side_effect=_pages(_page(n[:2] + [n_bad], True, "c1"), _page(n[2:3], True, "c2"), _page(n[3:])))
+    ev = _ev(side_effect=_pages(_page([*n[:2], n_bad], True, "c1"), _page(n[2:3], True, "c2"), _page(n[3:])))
     coord = _consumption(hass, ev)
 
     readings = await coord._async_query_measurements("42", "gas", start, end, 50)
@@ -657,7 +655,7 @@ async def test_first_reading_search_shrinks_its_window_after_a_timeout(
     # 720h -> 360h -> 180h all time out at the same start, then 90h works and stays 90h
     assert calls[:3] == [(T0, T0 + _hours(720)), (T0, T0 + _hours(360)), (T0, T0 + _hours(180))]
     windows = [(T0 + _hours(90 * i), min(T0 + _hours(90 * (i + 1)), end)) for i in range(11)]
-    assert calls[3:] == [(T0, T0 + _hours(90))] + windows[1:]
+    assert calls[3:] == [(T0, T0 + _hours(90)), *windows[1:]]
     assert sleeps[:3] == [2, 2, 2]
 
 
@@ -755,6 +753,8 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
         [1.0],  # week 2: only B, because A's first reading is not before the week's end
         [10.0, 5.0],  # last week: A, plus B's day-by-day refetch replacing its costless chunk
     ]
+    # Each reading says which property it is for, so days are tracked per property
+    assert [[r.property_id for r in readings] for _, readings in chunks] == [["B"], ["B"], ["A", "B"]]
     assert seen == [
         ("first", "A", "gas", T0, end),
         ("first", "B", "gas", T0, end),
@@ -962,7 +962,7 @@ async def test_a_later_import_overlaps_the_last_statistic_and_continues_its_sums
     coord._async_sums_before = AsyncMock(return_value={CONSUMPTION_ID: 100.0, COST_ID: 20.0})
     written = []
     coord._write_statistics = MagicMock(side_effect=lambda *args: written.append(dict(args[2])))
-    instance, job = _instance({CONSUMPTION_ID: [{"start": T0.timestamp()}]})
+    instance, _job = _instance({CONSUMPTION_ID: [{"start": T0.timestamp()}]})
 
     with patch.object(energy, "get_instance", return_value=instance), patch.object(
         energy.dt_util, "utcnow", return_value=NOW
