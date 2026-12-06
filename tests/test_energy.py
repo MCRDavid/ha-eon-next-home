@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -22,7 +22,6 @@ from custom_components.eon_next_home.const import DOMAIN
 from custom_components.eon_next_home.energy import _parse_tariff, statistic_id
 
 ACCOUNT = "A-1234ABCD"
-UTC = timezone.utc
 
 
 def _rate(start: str, end: str, value: float) -> dict:
@@ -206,7 +205,7 @@ async def _hourly(hass: HomeAssistant, stat_id: str) -> list[dict]:
     return rows.get(stat_id, [])
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_entities_and_boundaries(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -237,7 +236,7 @@ async def _no_sleep(_seconds: float) -> None:
     """The frozen test clock never lets the pause between pages elapse."""
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_statistics_backfill_and_overlap(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -271,7 +270,7 @@ async def test_statistics_backfill_and_overlap(
     corrected = fake.readings["electricity"][48 * 25]  # inside the 3-day overlap
     corrected["value"] = f"{0.75:.18f}"
     freezer.move_to("2026-11-04T21:00:00+00:00")
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -291,7 +290,7 @@ async def test_statistics_backfill_and_overlap(
     assert hass.states.get("sensor.e_on_next_energy_electricity_readings_up_to").state == "2026-11-03T00:00:00+00:00"
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_full_reimport_after_upgrade(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -303,12 +302,12 @@ async def test_full_reimport_after_upgrade(
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
     assert entry.data["statistics_version"] == 2
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
 
     # Pretend this entry was imported by 1.3.0, with a stale cost
     hass.config_entries.async_update_entry(entry, data={**entry.data, "statistics_version": 1})
     await hass.async_block_till_done()
-    assert hass.data[DOMAIN][entry.entry_id] is data  # a data change doesn't reload
+    assert entry.runtime_data is data  # a data change doesn't reload
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -325,7 +324,7 @@ async def test_full_reimport_after_upgrade(
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_failed_reimport_resumes(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -338,7 +337,7 @@ async def test_failed_reimport_resumes(
     fake.readings["electricity"] = _half_hours(first_day, 48 * 26, 0.25, 24.355)
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     hass.config_entries.async_update_entry(entry, data={**entry.data, "statistics_version": 1})
 
     fail_on = {"armed": True}

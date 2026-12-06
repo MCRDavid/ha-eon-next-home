@@ -2,42 +2,31 @@
 from __future__ import annotations
 
 import logging
-from datetime import time
 from typing import Any
 
 from homeassistant.components.number import NumberEntity, NumberMode
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator
+from .energy import EonNextConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EonNextConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up E.ON Next EV number entities."""
-    coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([EonNextEVSocNumber(coordinator)])
-
-
-def _current_ready_by_time(coordinator: EonNextEVCoordinator) -> str:
-    """Return the current ready-by time as 'HH:MM', falling back to '07:00'."""
-    prefs: dict[str, Any] = (
-        (coordinator.data or {}).get("vehicleChargingPreferences") or {}
-    )
-    raw: str | None = prefs.get("weekdayTargetTime")
-    if raw:
-        return raw[:5]
-    return "07:00"
+    coordinator: EonNextEVCoordinator = entry.runtime_data.ev
+    if coordinator.has_ev:
+        async_add_entities([EonNextEVSocNumber(coordinator)])
 
 
 class EonNextEVSocNumber(CoordinatorEntity[EonNextEVCoordinator], NumberEntity):
@@ -73,14 +62,12 @@ class EonNextEVSocNumber(CoordinatorEntity[EonNextEVCoordinator], NumberEntity):
             return None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Write the new target SoC via the E.ON Next REST API."""
-        departure_time = _current_ready_by_time(self.coordinator)
+        """Write the new target SoC to E.ON Next and confirm it was kept.
+
+        The ready-by time E.ON holds is read fresh and sent back unchanged.
+        """
         target_soc = int(value)
-
         _LOGGER.debug("Setting target SoC to %s%%", target_soc)
-
-        await self.coordinator.async_set_preferences(
-            departure_time=departure_time,
-            target_soc=target_soc,
-        )
+        await self.coordinator.async_set_charge_preferences(target_soc=target_soc)
+        # E.ON re-plans after a change; pick the new slots up
         await self.coordinator.async_request_refresh()

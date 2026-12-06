@@ -1,6 +1,6 @@
 """Tariff and meter-reading coordinators for E.ON Next Home.
 
-Meter readings reach the Kraken API as a daily batch, 1–2 days after the fact,
+Meter readings reach the Kraken API as a daily batch, 1-2 days after the fact,
 so they are imported into Home Assistant's long-term statistics against the
 half-hour they belong to rather than exposed as a live sensor.
 """
@@ -65,13 +65,16 @@ CURRENCY = "GBP"
 
 @dataclass
 class EonNextData:
-    """Everything a config entry owns, stored in hass.data."""
+    """Everything a config entry owns, stored in entry.runtime_data."""
 
     ev: EonNextEVCoordinator
     tariffs: EonNextTariffCoordinator
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+
+
+type EonNextConfigEntry = ConfigEntry[EonNextData]
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────

@@ -6,26 +6,27 @@ from datetime import time
 from typing import Any
 
 from homeassistant.components.time import TimeEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator
+from .energy import EonNextConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EonNextConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up E.ON Next EV time entities."""
-    coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([EonNextEVReadyByTime(coordinator)])
+    coordinator: EonNextEVCoordinator = entry.runtime_data.ev
+    if coordinator.has_ev:
+        async_add_entities([EonNextEVReadyByTime(coordinator)])
 
 
 def _parse_time(value: str | None) -> time | None:
@@ -37,18 +38,6 @@ def _parse_time(value: str | None) -> time | None:
         return time(int(parts[0]), int(parts[1]))
     except (AttributeError, IndexError, ValueError):
         return None
-
-
-def _current_target_soc(coordinator: EonNextEVCoordinator) -> int:
-    """Return the current target SoC as an int, falling back to 80."""
-    prefs: dict[str, Any] = (
-        (coordinator.data or {}).get("vehicleChargingPreferences") or {}
-    )
-    val = prefs.get("weekdayTargetSoc")
-    try:
-        return int(val) if val is not None else 80
-    except (TypeError, ValueError):
-        return 80
 
 
 class EonNextEVReadyByTime(CoordinatorEntity[EonNextEVCoordinator], TimeEntity):
@@ -75,14 +64,12 @@ class EonNextEVReadyByTime(CoordinatorEntity[EonNextEVCoordinator], TimeEntity):
         return _parse_time(prefs.get("weekdayTargetTime"))
 
     async def async_set_value(self, value: time) -> None:
-        """Write the new ready-by time via the E.ON Next REST API."""
-        new_time_str = value.strftime("%H:%M")
-        target_soc = _current_target_soc(self.coordinator)
+        """Write the new ready-by time to E.ON Next and confirm it was kept.
 
-        _LOGGER.debug("Setting ready-by time to %s", new_time_str)
-
-        await self.coordinator.async_set_preferences(
-            departure_time=new_time_str,
-            target_soc=target_soc,
-        )
+        The target charge E.ON holds is read fresh and sent back unchanged.
+        """
+        ready_by = value.strftime("%H:%M")
+        _LOGGER.debug("Setting ready-by time to %s", ready_by)
+        await self.coordinator.async_set_charge_preferences(ready_by=ready_by)
+        # E.ON re-plans after a change; pick the new slots up
         await self.coordinator.async_request_refresh()
