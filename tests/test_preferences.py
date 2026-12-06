@@ -818,8 +818,12 @@ async def test_actions_need_a_loaded_account(hass, actions) -> None:
 
 
 async def test_actions_skip_entries_that_are_not_loaded(hass, actions) -> None:
-    # An entry still setting up (or that failed to) has no runtime_data yet
+    # An entry still setting up (or that failed to) has no runtime_data yet,
+    # and another integration's loaded entry isn't an E.ON account
     MockConfigEntry(domain=DOMAIN, entry_id="E0").add_to_hass(hass)
+    other = MockConfigEntry(domain="other", entry_id="X1")
+    other.add_to_hass(hass)
+    other.runtime_data = SimpleNamespace(ev=None)
     with pytest.raises(ServiceValidationError, match="^E.ON Next isn't set up or hasn't finished loading$"):
         await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True)
     with pytest.raises(ServiceValidationError, match="^E.ON Next account E0 isn't set up or hasn't finished loading$"):
