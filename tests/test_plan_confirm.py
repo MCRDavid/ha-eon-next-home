@@ -5,6 +5,7 @@ have changed; quick polling (with adaptive polling on) straight after a
 preference write; and wait_for_plan on both actions, which waits for E.ON's
 new plan and returns it.
 """
+
 from __future__ import annotations
 
 import logging
@@ -35,9 +36,24 @@ from custom_components.eon_next_home.const import (
 from custom_components.eon_next_home.coordinator import describe_plan
 
 SLEEP = "custom_components.eon_next_home.coordinator.asyncio.sleep"
-EARLY = {"start": "2026-12-07T01:30:00+00:00", "end": "2026-12-07T03:00:00+00:00", "type": "SMART", "energyAddedKwh": "-10.5"}
-LATE = {"start": "2026-12-07T04:00:00+00:00", "end": "2026-12-07T05:30:00+00:00", "type": "SMART", "energyAddedKwh": "-4.25"}
-BOOST = {"start": "2026-12-06T18:00:00+00:00", "end": "2026-12-06T18:30:00+00:00", "type": "BOOST", "energyAddedKwh": -3}
+EARLY = {
+    "start": "2026-12-07T01:30:00+00:00",
+    "end": "2026-12-07T03:00:00+00:00",
+    "type": "SMART",
+    "energyAddedKwh": "-10.5",
+}
+LATE = {
+    "start": "2026-12-07T04:00:00+00:00",
+    "end": "2026-12-07T05:30:00+00:00",
+    "type": "SMART",
+    "energyAddedKwh": "-4.25",
+}
+BOOST = {
+    "start": "2026-12-06T18:00:00+00:00",
+    "end": "2026-12-06T18:30:00+00:00",
+    "type": "BOOST",
+    "energyAddedKwh": -3,
+}
 
 
 def _plan(**described):
@@ -54,15 +70,35 @@ def test_describe_plan() -> None:
         "end": "2026-12-07T05:30:00+00:00",
         "energy_kwh": 17.75,
         "slots": [
-            {"start": BOOST["start"], "end": BOOST["end"], "energy_kwh": 3.0, "source": "bump-charge"},
-            {"start": EARLY["start"], "end": EARLY["end"], "energy_kwh": 10.5, "source": "smart-charge"},
-            {"start": LATE["start"], "end": LATE["end"], "energy_kwh": 4.25, "source": "smart-charge"},
+            {
+                "start": BOOST["start"],
+                "end": BOOST["end"],
+                "energy_kwh": 3.0,
+                "source": "bump-charge",
+            },
+            {
+                "start": EARLY["start"],
+                "end": EARLY["end"],
+                "energy_kwh": 10.5,
+                "source": "smart-charge",
+            },
+            {
+                "start": LATE["start"],
+                "end": LATE["end"],
+                "energy_kwh": 4.25,
+                "source": "smart-charge",
+            },
         ],
     }
 
 
 def test_describe_an_empty_plan() -> None:
-    assert describe_plan([]) == {"start": None, "end": None, "energy_kwh": 0, "slots": []}
+    assert describe_plan([]) == {
+        "start": None,
+        "end": None,
+        "energy_kwh": 0,
+        "slots": [],
+    }
 
 
 @pytest.mark.parametrize("energy", [None, "lots", ""])
@@ -73,12 +109,17 @@ def test_a_slot_without_a_number_leaves_the_total_unknown(energy) -> None:
 
 
 def test_slot_kwh_is_rounded_and_totals_are_rounded_again() -> None:
-    described = describe_plan([{**EARLY, "energyAddedKwh": "-1.114"}, {**LATE, "energyAddedKwh": "-1.114"}])
+    described = describe_plan(
+        [{**EARLY, "energyAddedKwh": "-1.114"}, {**LATE, "energyAddedKwh": "-1.114"}]
+    )
     assert [s["energy_kwh"] for s in described["slots"]] == [1.11, 1.11]
     assert described["energy_kwh"] == 2.22
 
 
-@pytest.mark.parametrize("kind, source", [("TEST", "test-charge"), ("NEW_KIND", "new_kind"), (None, None), ("", None)])
+@pytest.mark.parametrize(
+    "kind, source",
+    [("TEST", "test-charge"), ("NEW_KIND", "new_kind"), (None, None), ("", None)],
+)
 def test_slot_sources(kind, source) -> None:
     assert describe_plan([{**EARLY, "type": kind}])["slots"][0]["source"] == source
 
@@ -139,7 +180,9 @@ async def test_a_cleared_plan_is_announced(hass, make_coord) -> None:
         {"type": "BOOST"},
     ],
 )
-async def test_any_slot_moving_or_changing_type_is_a_new_plan(hass, make_coord, changed) -> None:
+async def test_any_slot_moving_or_changing_type_is_a_new_plan(
+    hass, make_coord, changed
+) -> None:
     coord = make_coord()
     events = async_capture_events(hass, EVENT_PLAN_CHANGED)
     await _poll(hass, coord, _snapshot([EARLY]))
@@ -184,7 +227,11 @@ async def test_planned_dispatches_are_read_from_eon_now(make_coord) -> None:
 async def test_no_plan_reads_as_empty(make_coord) -> None:
     coord = make_coord()
     coord.device_id = "DEV1"
-    with patch.object(coord, "async_graphql_query", AsyncMock(return_value={"flexPlannedDispatches": None})):
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"flexPlannedDispatches": None}),
+    ):
         assert await coord.async_planned_dispatches() == []
 
 
@@ -202,13 +249,18 @@ async def test_no_car_means_no_plan_and_no_query(make_coord) -> None:
 async def _wait(coord, before, plans):
     """Wait for a new plan, E.ON answering with each of `plans` in turn."""
     reads = AsyncMock(side_effect=plans)
-    with patch.object(coord, "async_planned_dispatches", reads), patch(SLEEP, AsyncMock()) as sleep:
+    with (
+        patch.object(coord, "async_planned_dispatches", reads),
+        patch(SLEEP, AsyncMock()) as sleep,
+    ):
         result = await coord.async_wait_for_new_plan(before)
     return result, reads.await_count, sleep
 
 
 async def test_a_new_plan_counts_once_two_looks_agree(make_coord) -> None:
-    result, reads, sleep = await _wait(make_coord(), [EARLY], [[EARLY], [LATE], [LATE], [EARLY]])
+    result, reads, sleep = await _wait(
+        make_coord(), [EARLY], [[EARLY], [LATE], [LATE], [EARLY]]
+    )
     assert result == {"changed": True, **describe_plan([LATE])}
     assert reads == 3
     assert sleep.await_args_list == [call(PLAN_CHECK_SECONDS)] * 3
@@ -222,7 +274,9 @@ async def test_a_plan_caught_part_way_is_not_reported(make_coord) -> None:
 
 
 async def test_a_plan_that_goes_back_is_waited_on(make_coord) -> None:
-    result, reads, _ = await _wait(make_coord(), [EARLY], [[LATE], [EARLY], [EARLY], [BOOST], [BOOST]])
+    result, reads, _ = await _wait(
+        make_coord(), [EARLY], [[LATE], [EARLY], [EARLY], [BOOST], [BOOST]]
+    )
     assert result == {"changed": True, **describe_plan([BOOST])}
     assert reads == 5
 
@@ -235,28 +289,39 @@ async def test_no_new_plan_in_time(make_coord) -> None:
 
 
 async def test_a_new_plan_seen_only_at_the_last_look_still_counts(make_coord) -> None:
-    result, reads, _ = await _wait(make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 1) + [[LATE]])
+    result, reads, _ = await _wait(
+        make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 1) + [[LATE]]
+    )
     assert result == {"changed": True, **describe_plan([LATE])}
     assert reads == PLAN_CHECKS
 
 
 async def test_a_failed_look_is_skipped(make_coord, caplog) -> None:
-    caplog.set_level(logging.DEBUG, logger="custom_components.eon_next_home.coordinator")
+    caplog.set_level(
+        logging.DEBUG, logger="custom_components.eon_next_home.coordinator"
+    )
     blip = UpdateFailed("Timed out waiting for E.ON Next")
     result, reads, _ = await _wait(make_coord(), [EARLY], [[LATE], blip, [LATE]])
     assert result == {"changed": True, **describe_plan([LATE])}
     assert reads == 3
-    assert "Couldn't check E.ON Next's plan, trying again: Timed out waiting for E.ON Next" in caplog.messages
+    assert (
+        "Couldn't check E.ON Next's plan, trying again: Timed out waiting for E.ON Next"
+        in caplog.messages
+    )
 
 
 async def test_a_failed_last_look_reports_the_last_plan_read(make_coord) -> None:
     blip = UpdateFailed("Timed out waiting for E.ON Next")
-    result, _, _ = await _wait(make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 2) + [[LATE], blip])
+    result, _, _ = await _wait(
+        make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 2) + [[LATE], blip]
+    )
     assert result == {"changed": True, **describe_plan([LATE])}
 
 
 async def test_every_look_failing_is_an_error(make_coord) -> None:
-    looks = [UpdateFailed(f"E.ON Next API error 50{n}: Oops") for n in range(PLAN_CHECKS)]
+    looks = [
+        UpdateFailed(f"E.ON Next API error 50{n}: Oops") for n in range(PLAN_CHECKS)
+    ]
     with pytest.raises(
         HomeAssistantError,
         match=rf"^The charging preferences were set, but E.ON Next's plan couldn't be read: E.ON Next API error 50{PLAN_CHECKS - 1}: Oops$",
@@ -266,7 +331,9 @@ async def test_every_look_failing_is_an_error(make_coord) -> None:
 
 async def test_a_lost_sign_in_is_not_skipped(make_coord) -> None:
     with pytest.raises(ConfigEntryAuthFailed):
-        await _wait(make_coord(), [EARLY], [ConfigEntryAuthFailed("expired"), [LATE], [LATE]])
+        await _wait(
+            make_coord(), [EARLY], [ConfigEntryAuthFailed("expired"), [LATE], [LATE]]
+        )
 
 
 async def test_the_wait_is_ten_minutes_checked_every_30_seconds() -> None:
@@ -284,10 +351,11 @@ async def test_a_first_plan_from_nothing(make_coord) -> None:
 async def test_a_write_starts_quick_polling(make_coord) -> None:
     coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
     now = datetime(2026, 12, 6, 19, 0, tzinfo=dt_util.UTC)
-    with patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})), patch.object(
-        coord, "async_set_preferences", AsyncMock()
-    ), patch.object(coord, "_async_confirm_preferences", AsyncMock(return_value={})), patch(
-        "homeassistant.util.dt.utcnow", return_value=now
+    with (
+        patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})),
+        patch.object(coord, "async_set_preferences", AsyncMock()),
+        patch.object(coord, "_async_confirm_preferences", AsyncMock(return_value={})),
+        patch("homeassistant.util.dt.utcnow", return_value=now),
     ):
         await coord.async_set_charge_preferences(target_soc=80)
     assert coord.update_interval == timedelta(minutes=2)
@@ -309,9 +377,15 @@ async def test_no_quick_polling_without_adaptive_polling(make_coord) -> None:
 
 async def test_a_failed_write_does_not_start_quick_polling(make_coord) -> None:
     coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
-    with patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})), patch.object(
-        coord, "async_set_preferences", AsyncMock(side_effect=RuntimeError("refused"))
-    ), pytest.raises(RuntimeError):
+    with (
+        patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})),
+        patch.object(
+            coord,
+            "async_set_preferences",
+            AsyncMock(side_effect=RuntimeError("refused")),
+        ),
+        pytest.raises(RuntimeError),
+    ):
         await coord.async_set_charge_preferences(target_soc=80)
     assert coord._busy_until is None
 
@@ -341,7 +415,13 @@ async def actions(hass):
 
         return record
 
-    for name in ("async_set_charge_preferences", "async_replan", "async_request_refresh", "async_planned_dispatches", "async_wait_for_new_plan"):
+    for name in (
+        "async_set_charge_preferences",
+        "async_replan",
+        "async_request_refresh",
+        "async_planned_dispatches",
+        "async_wait_for_new_plan",
+    ):
         mock = getattr(coordinator, name)
         mock.side_effect = recording(name, mock)
     hass.data.setdefault(DOMAIN, {})["E1"] = SimpleNamespace(ev=coordinator)
@@ -352,7 +432,11 @@ async def actions(hass):
 async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> None:
     coordinator, calls = actions
     response = await hass.services.async_call(
-        DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": 80, "wait_for_plan": True}, blocking=True, return_response=True
+        DOMAIN,
+        SERVICE_SET_CHARGE_PREFERENCES,
+        {"target_charge": 80, "wait_for_plan": True},
+        blocking=True,
+        return_response=True,
     )
     assert response == {**HELD, "plan": NEW}
     # The plan is read before the write, so a change E.ON makes at once still counts
@@ -364,45 +448,75 @@ async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> No
         "async_request_refresh",
     ]
     coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY])
-    coordinator.async_set_charge_preferences.assert_awaited_once_with(target_soc=80, ready_by=None)
+    coordinator.async_set_charge_preferences.assert_awaited_once_with(
+        target_soc=80, ready_by=None
+    )
 
 
 async def test_replan_can_wait_for_the_plan(hass, actions) -> None:
     coordinator, calls = actions
     response = await hass.services.async_call(
-        DOMAIN, SERVICE_REPLAN, {"wait_for_plan": True}, blocking=True, return_response=True
+        DOMAIN,
+        SERVICE_REPLAN,
+        {"wait_for_plan": True},
+        blocking=True,
+        return_response=True,
     )
     assert response == {**HELD, "plan": NEW}
-    assert calls == ["async_planned_dispatches", "async_replan", "async_wait_for_new_plan", "async_request_refresh"]
+    assert calls == [
+        "async_planned_dispatches",
+        "async_replan",
+        "async_wait_for_new_plan",
+        "async_request_refresh",
+    ]
     coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY])
 
 
 @pytest.mark.parametrize("data", [{}, {"wait_for_plan": False}])
-@pytest.mark.parametrize("service, extra", [(SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "07:00"}), (SERVICE_REPLAN, {})])
-async def test_without_wait_for_plan_nothing_waits(hass, actions, data, service, extra) -> None:
+@pytest.mark.parametrize(
+    "service, extra",
+    [(SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "07:00"}), (SERVICE_REPLAN, {})],
+)
+async def test_without_wait_for_plan_nothing_waits(
+    hass, actions, data, service, extra
+) -> None:
     coordinator, _ = actions
-    response = await hass.services.async_call(DOMAIN, service, {**extra, **data}, blocking=True, return_response=True)
+    response = await hass.services.async_call(
+        DOMAIN, service, {**extra, **data}, blocking=True, return_response=True
+    )
     assert response == HELD
     coordinator.async_planned_dispatches.assert_not_awaited()
     coordinator.async_wait_for_new_plan.assert_not_awaited()
 
 
-@pytest.mark.parametrize("service, extra", [(SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "07:00"}), (SERVICE_REPLAN, {})])
+@pytest.mark.parametrize(
+    "service, extra",
+    [(SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "07:00"}), (SERVICE_REPLAN, {})],
+)
 async def test_wait_for_plan_must_be_yes_or_no(hass, actions, service, extra) -> None:
     coordinator, _ = actions
     with pytest.raises(vol.Invalid):
-        await hass.services.async_call(DOMAIN, service, {**extra, "wait_for_plan": "maybe"}, blocking=True)
+        await hass.services.async_call(
+            DOMAIN, service, {**extra, "wait_for_plan": "maybe"}, blocking=True
+        )
     coordinator.async_planned_dispatches.assert_not_awaited()
 
 
 async def test_wait_for_plan_alone_is_not_enough_to_set(hass, actions) -> None:
     with pytest.raises(vol.Invalid):
-        await hass.services.async_call(DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"wait_for_plan": True}, blocking=True)
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_CHARGE_PREFERENCES,
+            {"wait_for_plan": True},
+            blocking=True,
+        )
 
 
 async def test_a_failed_write_does_not_wait(hass, actions) -> None:
     coordinator, _ = actions
     coordinator.async_replan.side_effect = HomeAssistantError("no preferences")
     with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"wait_for_plan": True}, blocking=True)
+        await hass.services.async_call(
+            DOMAIN, SERVICE_REPLAN, {"wait_for_plan": True}, blocking=True
+        )
     coordinator.async_wait_for_new_plan.assert_not_awaited()

@@ -1,4 +1,5 @@
 """Sensor entities for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -277,14 +278,22 @@ class EonNextRateSensor(EonNextTariffEntity, SensorEntity):
         }
         if tariff.windows:
             current = tariff.window_at(now)
-            later = [w for w in tariff.upcoming(now) if w.start >= (current.end if current else now)]
+            later = [
+                w
+                for w in tariff.upcoming(now)
+                if w.start >= (current.end if current else now)
+            ]
             attrs.update(
                 {
                     "current_rate_ends": current.end.isoformat() if current else None,
                     "next_rate": later[0].rate if later else None,
                     "off_peak_rate": tariff.off_peak_rate,
                     "rates": [
-                        {"start": w.start.isoformat(), "end": w.end.isoformat(), "rate": w.rate}
+                        {
+                            "start": w.start.isoformat(),
+                            "end": w.end.isoformat(),
+                            "rate": w.rate,
+                        }
                         for w in tariff.upcoming(now)
                     ],
                 }
@@ -310,7 +319,9 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
         return self.tariff.standing_charge if self.tariff else None
 
 
-class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity):
+class EonNextDataUpToSensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity
+):
     """The end of the latest half-hour E.ON Next has supplied a reading for."""
 
     _attr_attribution = ATTRIBUTION
@@ -335,7 +346,9 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
         return (self.coordinator.data or {}).get(self.fuel)
 
 
-class _EonNextPreviousDaySensor(CoordinatorEntity[EonNextConsumptionCoordinator], RestoreSensor):
+class _EonNextPreviousDaySensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], RestoreSensor
+):
     """Base for a total over the latest whole day E.ON Next has readings for.
 
     Readings arrive 1-2 days late, so this is usually yesterday or the day
@@ -348,12 +361,16 @@ class _EonNextPreviousDaySensor(CoordinatorEntity[EonNextConsumptionCoordinator]
     _attr_has_entity_name = True
     _restored_attrs = ("date", "start", "end")
 
-    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str, kind: str) -> None:
+    def __init__(
+        self, coordinator: EonNextConsumptionCoordinator, fuel: str, kind: str
+    ) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator)
         self.fuel = fuel
         self._attr_name = f"{fuel.capitalize()} Previous Day {kind.capitalize()}"
-        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_previous_day_{kind}"
+        self._attr_unique_id = (
+            f"{coordinator.account_number}_{fuel}_previous_day_{kind}"
+        )
         self._attr_device_info = coordinator.device_info
         self._restored_value: float | None = None
         self._restored: dict[str, Any] | None = None
@@ -429,7 +446,9 @@ class EonNextPreviousDayCostSensor(_EonNextPreviousDaySensor):
         return None if day.cost is None else round(day.cost, 4)
 
 
-class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
+class _EonNextHistorySensor(
+    CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity
+):
     """Base for sensors fed by the charging history coordinator (EV device)."""
 
     _attr_attribution = ATTRIBUTION
@@ -470,7 +489,10 @@ class EonNextLastSessionSensor(_EonNextHistorySensor):
 
     def _latest(self) -> dict[str, Any]:
         sessions = self._sessions()
-        return next((s for s in sessions if s.get("energy_kwh")), sessions[0] if sessions else {})
+        return next(
+            (s for s in sessions if s.get("energy_kwh")),
+            sessions[0] if sessions else {},
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -525,7 +547,9 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 4
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "effective_rate")
         self._attr_name = "Electricity Effective Rate"

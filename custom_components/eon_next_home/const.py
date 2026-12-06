@@ -24,13 +24,13 @@ CONF_BACKFILL_PROGRESS = "backfill_progress"
 # Polling interval — configurable via the integration's options flow
 CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
-MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
+MIN_SCAN_INTERVAL = 2  # hard floor — below this risks rate-limiting
 
 # Adaptive polling (opt-in): poll every MIN_SCAN_INTERVAL minutes for a short
 # while after the car is plugged in or unplugged or E.ON changes its plan (when
 # E.ON is working out what to do); the scan interval the rest of the time
 CONF_ADAPTIVE_POLLING = "adaptive_polling"
-ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
+ADAPTIVE_BUSY_MINUTES = 15  # how long the faster polling lasts after a change
 
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
@@ -96,7 +96,10 @@ _DISPATCH_FIELDS = """
 """
 
 QUERY_EV_DATA = (
-    "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + _OCPP_FIELDS + "}"
+    "query GetEVData($accountNumber: String!) {"
+    + _EV_DEVICE_FIELDS
+    + _OCPP_FIELDS
+    + "}"
 )
 
 QUERY_EV_DATA_WITH_DISPATCHES = (
@@ -108,7 +111,9 @@ QUERY_EV_DATA_WITH_DISPATCHES = (
 )
 
 # The same two without ocppConnection, used once E.ON rejects that field
-QUERY_EV_DATA_NO_OCPP = "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + "}"
+QUERY_EV_DATA_NO_OCPP = (
+    "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + "}"
+)
 
 QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP = (
     "query GetEVDataAndDispatches($accountNumber: String!, $deviceId: String!) {"
@@ -121,7 +126,11 @@ QUERY_DISPATCHES = "query GetDispatches($deviceId: String!) {" + _DISPATCH_FIELD
 
 # flexPlannedDispatches.type -> the meta.source values plannedDispatches used, which
 # the boost switch and the slot attributes report
-DISPATCH_TYPE_SOURCES = {"SMART": "smart-charge", "BOOST": "bump-charge", "TEST": "test-charge"}
+DISPATCH_TYPE_SOURCES = {
+    "SMART": "smart-charge",
+    "BOOST": "bump-charge",
+    "TEST": "test-charge",
+}
 
 WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")
 WEEKEND = ("SATURDAY", "SUNDAY")

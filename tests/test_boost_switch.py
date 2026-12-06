@@ -1,4 +1,5 @@
 """Tests for the Boost Charge switch: errors reach the caller instead of only the log."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ def _switch(device_id="DEV1", dispatches=()):
         device_id=device_id,
         async_graphql_mutation=AsyncMock(),
         async_request_refresh=AsyncMock(),
-        async_add_listener=lambda *a, **k: (lambda: None),
+        async_add_listener=lambda *a, **k: lambda: None,
     )
     switch = EonNextEVBoostChargeSwitch(coordinator)
     switch.async_write_ha_state = lambda: None
@@ -49,7 +50,11 @@ async def test_turn_off_cancels() -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [UpdateFailed("GraphQL mutation failed: nope"), aiohttp.ClientConnectionError("down"), TimeoutError()],
+    [
+        UpdateFailed("GraphQL mutation failed: nope"),
+        aiohttp.ClientConnectionError("down"),
+        TimeoutError(),
+    ],
 )
 async def test_failure_is_reported_and_rolls_back(error) -> None:
     switch, coord = _switch()
@@ -64,7 +69,9 @@ async def test_failure_is_reported_and_rolls_back(error) -> None:
 async def test_cancel_failure_names_the_cancel() -> None:
     switch, coord = _switch(dispatches=[{"meta": {"source": "bump-charge"}}])
     coord.async_graphql_mutation.side_effect = UpdateFailed("nope")
-    with pytest.raises(HomeAssistantError, match="^Couldn't cancel the boost charge: nope$"):
+    with pytest.raises(
+        HomeAssistantError, match="^Couldn't cancel the boost charge: nope$"
+    ):
         await switch.async_turn_off()
     assert switch.is_on is True
 
