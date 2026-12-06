@@ -22,8 +22,8 @@ from custom_components.eon_next_home.meter_reading import (
     parse_meters,
 )
 
-ELEC = "sensor.e_on_next_energy_electricity_meter_reading"
-GAS = "sensor.e_on_next_energy_gas_meter_reading"
+ELEC = "sensor.e_on_next_electricity_meter_electricity_meter_reading"
+GAS = "sensor.e_on_next_gas_meter_gas_meter_reading"
 MPAN = "1200000000001"
 MPRN = "9000000001"
 

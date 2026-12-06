@@ -24,10 +24,10 @@ from test_energy import FakeKraken, _half_hours, _no_sleep, _setup
 
 UTC = timezone.utc
 LONDON = "Europe/London"
-ELEC_KWH = "sensor.e_on_next_energy_electricity_previous_day_consumption"
-ELEC_COST = "sensor.e_on_next_energy_electricity_previous_day_cost"
-GAS_KWH = "sensor.e_on_next_energy_gas_previous_day_consumption"
-GAS_COST = "sensor.e_on_next_energy_gas_previous_day_cost"
+ELEC_KWH = "sensor.e_on_next_electricity_meter_electricity_previous_day_consumption"
+ELEC_COST = "sensor.e_on_next_electricity_meter_electricity_previous_day_cost"
+GAS_KWH = "sensor.e_on_next_gas_meter_gas_previous_day_consumption"
+GAS_COST = "sensor.e_on_next_gas_meter_gas_previous_day_cost"
 
 
 def _readings(

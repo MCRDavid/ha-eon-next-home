@@ -409,7 +409,7 @@ async def test_readings_stale_sensor(
     # Electricity up to 2 Nov 00:00 (a normal lag); no gas readings at all
     fake.readings["electricity"] = _half_hours(datetime(2026, 10, 30, tzinfo=UTC), 48 * 3, 0.25, 24.355)
     entry = await _setup(hass, fake)
-    elec = "binary_sensor.e_on_next_energy_electricity_readings_stale"
+    elec = "binary_sensor.e_on_next_electricity_meter_electricity_readings_stale"
     # Days pass in this test, so every coordinator polls: keep E.ON faked throughout
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
@@ -422,7 +422,7 @@ async def test_readings_stale_sensor(
         assert state.attributes["stale_after_hours"] == 96
         assert state.attributes["last_import_succeeded"] is True
         # Gas is supplied (it has a tariff) but E.ON has never sent a reading
-        assert hass.states.get("binary_sensor.e_on_next_energy_gas_readings_stale").state == "unknown"
+        assert hass.states.get("binary_sensor.e_on_next_gas_meter_gas_readings_stale").state == "unknown"
 
         # E.ON goes quiet and the next import fails: still available, still judged on the last reading
         data = hass.data[DOMAIN][entry.entry_id]
