@@ -7,6 +7,7 @@ at its target, so the sensor only counts while the car is below its target
 (capped at the car's own charge limit), and only once it has lasted 15
 minutes, as E.ON takes a few minutes to plan.
 """
+
 from __future__ import annotations
 
 import zoneinfo
@@ -39,12 +40,17 @@ def london():
     dt_util.set_default_time_zone(previous)
 
 
-def _data(state="SMART_CONTROL_CAPABLE", soc="65.00", limit=80, slots=(), schedules=None):
+def _data(
+    state="SMART_CONTROL_CAPABLE", soc="65.00", limit=80, slots=(), schedules=None
+):
     if schedules is None:
         schedules = [{"dayOfWeek": d, "time": "07:00:00", "max": 80.0} for d in DAYS]
     status = {"current": "LIVE", "currentState": state, "isSuspended": False}
     if soc is not None:
-        status["stateOfCharge"] = {"value": soc, "timestamp": "2026-12-04T21:50:00+00:00"}
+        status["stateOfCharge"] = {
+            "value": soc,
+            "timestamp": "2026-12-04T21:50:00+00:00",
+        }
     if limit is not None:
         status["stateOfChargeLimit"] = {"upperSocLimit": limit}
     return {
@@ -66,7 +72,7 @@ def _sensor(data, hass=None):
         account_number="A-1",
         device_info=DEVICE,
         last_update_success=True,
-        async_add_listener=lambda *a, **k: (lambda: None),
+        async_add_listener=lambda *a, **k: lambda: None,
         async_request_refresh=AsyncMock(),
     )
     sensor = bs.EonNextNoPlanBinarySensor(coordinator)
@@ -129,7 +135,11 @@ def test_a_plan_made_before_the_next_poll_never_turns_it_on() -> None:
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is False
     # The poll the grace period asks for sees the plan
-    _update(sensor, _data(state="SMART_CONTROL_IN_PROGRESS", slots=[SLOT]), NOW + timedelta(minutes=15))
+    _update(
+        sensor,
+        _data(state="SMART_CONTROL_IN_PROGRESS", slots=[SLOT]),
+        NOW + timedelta(minutes=15),
+    )
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is False
         assert sensor.extra_state_attributes["waiting_since"] is None
@@ -161,7 +171,13 @@ def test_a_plan_arriving_clears_it() -> None:
         # Above it
         _data(soc="90.00"),
         # Below E.ON's 100% target but at the car's own 80% limit: E.ON can't go further
-        _data(soc="80.00", limit=80, schedules=[{"dayOfWeek": d, "time": "07:00:00", "max": 100.0} for d in DAYS]),
+        _data(
+            soc="80.00",
+            limit=80,
+            schedules=[
+                {"dayOfWeek": d, "time": "07:00:00", "max": 100.0} for d in DAYS
+            ],
+        ),
         # Planned (still reported as capable for a moment)
         _data(slots=[SLOT]),
         # Not plugged in / away
@@ -173,7 +189,17 @@ def test_a_plan_arriving_clears_it() -> None:
         # No status at all
         {"plannedDispatches": [], "devices": [{"id": "DEV1"}]},
     ],
-    ids=["at target", "above target", "at car limit", "planned", "away", "in progress", "boosting", "off", "no status"],
+    ids=[
+        "at target",
+        "above target",
+        "at car limit",
+        "planned",
+        "away",
+        "in progress",
+        "boosting",
+        "off",
+        "no status",
+    ],
 )
 def test_no_problem(data) -> None:
     sensor = _sensor(data)
@@ -185,7 +211,11 @@ def test_no_problem(data) -> None:
 
 def test_the_target_is_the_next_ready_by_days() -> None:
     # Friday night: Saturday 08:30 wants 90%, the rest of the week 80%
-    schedules = [{"dayOfWeek": d, "time": "07:00:00", "max": 80.0} for d in DAYS if d != "SATURDAY"]
+    schedules = [
+        {"dayOfWeek": d, "time": "07:00:00", "max": 80.0}
+        for d in DAYS
+        if d != "SATURDAY"
+    ]
     schedules.append({"dayOfWeek": "SATURDAY", "time": "08:30:00", "max": 90.0})
     data = _data(soc="85.00", limit=None, schedules=schedules)
     sensor = _sensor(data)
@@ -198,7 +228,11 @@ def test_the_target_is_the_next_ready_by_days() -> None:
 
 
 def test_the_cars_limit_caps_the_target() -> None:
-    data = _data(soc="70.00", limit=75, schedules=[{"dayOfWeek": d, "time": "07:00:00", "max": 100.0} for d in DAYS])
+    data = _data(
+        soc="70.00",
+        limit=75,
+        schedules=[{"dayOfWeek": d, "time": "07:00:00", "max": 100.0} for d in DAYS],
+    )
     sensor = _sensor(data)
     _update(sensor, data, NOW)
     _update(sensor, data, NOW + timedelta(minutes=15))
@@ -240,13 +274,17 @@ def test_the_state_is_matched_whatever_its_case() -> None:
         assert sensor.is_on is True
 
 
-async def test_when_the_grace_period_ends_it_asks_for_a_poll(hass: HomeAssistant, freezer) -> None:
+async def test_when_the_grace_period_ends_it_asks_for_a_poll(
+    hass: HomeAssistant, freezer
+) -> None:
     freezer.move_to(NOW)
     sensor = _sensor(_data(), hass)
     written = []
     sensor.async_write_ha_state = lambda: written.append(sensor.is_on)
     # The poll it asks for arrives as a coordinator update
-    sensor.coordinator.async_request_refresh = AsyncMock(side_effect=sensor._handle_coordinator_update)
+    sensor.coordinator.async_request_refresh = AsyncMock(
+        side_effect=sensor._handle_coordinator_update
+    )
     await sensor.async_added_to_hass()
     assert sensor._unsub_wake is not None
     freezer.move_to(NOW + timedelta(minutes=15))
@@ -258,7 +296,9 @@ async def test_when_the_grace_period_ends_it_asks_for_a_poll(hass: HomeAssistant
     assert sensor._unsub_wake is None
 
 
-async def test_a_coordinator_update_rearms_and_writes(hass: HomeAssistant, freezer) -> None:
+async def test_a_coordinator_update_rearms_and_writes(
+    hass: HomeAssistant, freezer
+) -> None:
     freezer.move_to(NOW)
     sensor = _sensor(_data(), hass)
     written = []
@@ -319,18 +359,30 @@ def test_schedule_after_returns_the_time_and_target() -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [({"value": "65.00"}, 65.0), ({"value": None}, None), ({}, None), (None, None), ({"value": "x"}, None)],
+    [
+        ({"value": "65.00"}, 65.0),
+        ({"value": None}, None),
+        ({}, None),
+        (None, None),
+        ({"value": "x"}, None),
+    ],
 )
 def test_reading(value, expected) -> None:
     assert bs._reading(value) == expected
 
 
-async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(hass: HomeAssistant) -> None:
+async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
+    hass: HomeAssistant,
+) -> None:
     from custom_components.eon_next_home.const import DOMAIN
 
     ev = SimpleNamespace(
-        has_ev=True, data=_data(), account_number="A-1", device_info=DEVICE,
-        last_update_success=True, async_add_listener=lambda *a, **k: (lambda: None),
+        has_ev=True,
+        data=_data(),
+        account_number="A-1",
+        device_info=DEVICE,
+        last_update_success=True,
+        async_add_listener=lambda *a, **k: lambda: None,
     )
     hass.data.setdefault(DOMAIN, {})["E1"] = SimpleNamespace(
         ev=ev, tariffs=SimpleNamespace(data={}), consumption=SimpleNamespace(fuels=[])

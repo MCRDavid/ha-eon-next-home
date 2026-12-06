@@ -1,4 +1,5 @@
 """Binary sensor entities for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -55,11 +56,15 @@ def _schedule_after(
     """
     by_day: dict[str, tuple[time, Any]] = {}
     for s in (_ev_device(data).get("preferences") or {}).get("schedules") or []:
-        parsed = dt_util.parse_time((s or {}).get("time") or "")  # pragma: no mutate: parse_time("") and ("XXXX") are both None
+        parsed = dt_util.parse_time(
+            (s or {}).get("time") or ""
+        )  # pragma: no mutate: parse_time("") and ("XXXX") are both None
         if parsed and s.get("dayOfWeek"):
             by_day[s["dayOfWeek"]] = (parsed, s.get("max"))
     local = dt_util.as_local(moment)
-    for offset in range(8):  # pragma: no mutate: 8 days already covers every weekday, including today's next week
+    for offset in range(
+        8
+    ):  # pragma: no mutate: 8 days already covers every weekday, including today's next week
         day = local.date() + timedelta(days=offset)
         found = by_day.get(day.strftime("%A").upper())
         if found is None:
@@ -112,7 +117,8 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[EonNextEVBinarySensorDescription, ...] = (
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
         # True when Kraken reports the device as Live
         value_fn=lambda d: (
-            (d.get("registeredKrakenflexDevice") or {}).get("status", "").upper() == "LIVE"
+            (d.get("registeredKrakenflexDevice") or {}).get("status", "").upper()
+            == "LIVE"
         ),
     ),
 )
@@ -141,11 +147,16 @@ async def async_setup_entry(
         # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
-    entities += [EonNextReadingsStaleBinarySensor(data.consumption, fuel) for fuel in data.consumption.fuels]
+    entities += [
+        EonNextReadingsStaleBinarySensor(data.consumption, fuel)
+        for fuel in data.consumption.fuels
+    ]
     async_add_entities(entities)
 
 
-class EonNextEVBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+class EonNextEVBinarySensor(
+    CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity
+):
     """A binary sensor backed by coordinator data."""
 
     _attr_attribution = ATTRIBUTION
@@ -214,11 +225,15 @@ class EonNextVehicleLinkProblemBinarySensor(
                 for a in (ev.get("alerts") or [])
                 if a
             ],
-            "reauthentication_supported": (ev.get("reAuthenticationState") or {}).get("isEligible"),
+            "reauthentication_supported": (ev.get("reAuthenticationState") or {}).get(
+                "isEligible"
+            ),
         }
 
 
-class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+class EonNextSlotActiveBinarySensor(
+    CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity
+):
     """On only while 'now' is inside one of E.ON's planned dispatch slots.
 
     The coordinator polls every few minutes, so this also schedules a refresh at
@@ -239,7 +254,9 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
 
     def _slots(self) -> list[tuple[datetime, datetime]]:
         # Every planned slot, boost included: the car is charging either way
-        return smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
+        return smart_slots(
+            self.coordinator.data, smart_only=False
+        )  # pragma: no mutate: None and False are both falsy
 
     @property
     def is_on(self) -> bool | None:
@@ -268,7 +285,9 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         now = dt_util.utcnow()
         times = [t for pair in self._slots() for t in pair if t > now]
         if times and self.hass:
-            self._unsub_boundary = async_track_point_in_utc_time(self.hass, self._boundary_hit, min(times))
+            self._unsub_boundary = async_track_point_in_utc_time(
+                self.hass, self._boundary_hit, min(times)
+            )
 
     @callback
     def _boundary_hit(self, _now: Any) -> None:
@@ -294,7 +313,9 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         await super().async_will_remove_from_hass()
 
 
-class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+class EonNextPlanLateBinarySensor(
+    CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity
+):
     """On when E.ON's planned charging finishes after the car's ready-by time.
 
     The deadline is the first ready-by time after the plan's first slot starts
@@ -316,10 +337,14 @@ class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Binar
 
     def _plan(self) -> tuple[datetime | None, datetime | None]:
         """(when the plan finishes, the ready-by time it has to meet)."""
-        slots = smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
+        slots = smart_slots(
+            self.coordinator.data, smart_only=False
+        )  # pragma: no mutate: None and False are both falsy
         if not slots:
             return None, None
-        return max(end for _, end in slots), _ready_by_after(slots[0][0], self.coordinator.data)
+        return max(end for _, end in slots), _ready_by_after(
+            slots[0][0], self.coordinator.data
+        )
 
     @property
     def is_on(self) -> bool | None:
@@ -357,7 +382,9 @@ def _reading(value: Any) -> float | None:
         return None
 
 
-class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+class EonNextNoPlanBinarySensor(
+    CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity
+):
     """On when the car is plugged in and below its target, but E.ON hasn't planned.
 
     E.ON reports SMART_CONTROL_CAPABLE for a car that is plugged in and ready
@@ -383,9 +410,13 @@ class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinaryS
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.account_number}_no_plan"
         self._attr_device_info = coordinator.device_info
-        self._since: datetime | None = None  # pragma: no mutate: None and "" are both falsy
+        self._since: datetime | None = (
+            None  # pragma: no mutate: None and "" are both falsy
+        )
         # The last poll that still found the car waiting
-        self._confirmed: datetime | None = None  # pragma: no mutate: None and "" are both falsy
+        self._confirmed: datetime | None = (
+            None  # pragma: no mutate: None and "" are both falsy
+        )
         self._unsub_wake: CALLBACK_TYPE | None = None
 
     def _check(self) -> dict[str, Any]:
@@ -399,15 +430,25 @@ class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinaryS
         target = found[1] if found else None
         if target is not None and limit is not None:
             target = min(target, limit)
-        if str(status.get("currentState") or "").upper() != "SMART_CONTROL_CAPABLE":  # pragma: no mutate: "" and "XXXX" are both not capable
+        if (
+            str(status.get("currentState") or "").upper() != "SMART_CONTROL_CAPABLE"
+        ):  # pragma: no mutate: "" and "XXXX" are both not capable
             waiting: bool | None = False
-        elif smart_slots(data, smart_only=False):  # pragma: no mutate: None and False are both falsy
+        elif smart_slots(
+            data, smart_only=False
+        ):  # pragma: no mutate: None and False are both falsy
             waiting = False
         elif soc is None or target is None:
             waiting = None
         else:
             waiting = soc < target
-        return {"waiting": waiting, "soc": soc, "soc_at": soc_at, "target": target, "limit": limit}
+        return {
+            "waiting": waiting,
+            "soc": soc,
+            "soc_at": soc_at,
+            "target": target,
+            "limit": limit,
+        }
 
     def _track(self) -> None:
         """Note when the wait began, and wake when the grace period is up."""
@@ -415,14 +456,18 @@ class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinaryS
             self._unsub_wake()
             self._unsub_wake = None
         if not self._check()["waiting"]:
-            self._since = self._confirmed = None  # pragma: no mutate: None and "" are both falsy
+            self._since = self._confirmed = (
+                None  # pragma: no mutate: None and "" are both falsy
+            )
             return
         now = dt_util.utcnow()
         self._since = self._since or now
         self._confirmed = now
         due = self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
         if due > now and self.hass:
-            self._unsub_wake = async_track_point_in_utc_time(self.hass, self._grace_over, due)
+            self._unsub_wake = async_track_point_in_utc_time(
+                self.hass, self._grace_over, due
+            )
 
     @callback
     def _grace_over(self, _now: datetime) -> None:
@@ -459,7 +504,8 @@ class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinaryS
         return (
             self._since is not None
             and self._confirmed is not None
-            and self._confirmed >= self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
+            and self._confirmed
+            >= self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
         )
 
     @property
@@ -504,7 +550,9 @@ class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
 
     _attr_icon = "mdi:home-lightning-bolt-outline"
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, ev, "cheap_rate")
         self._attr_name = "Electricity Cheap Rate"
