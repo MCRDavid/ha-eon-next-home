@@ -31,12 +31,14 @@ from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
     CONF_DEVICE_ID,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_READY_BY,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TARGET_SOC,
+    DEVICE_NAME,
     DISPATCH_TYPE_SOURCES,
     DOMAIN,
     EVENT_PREFERENCES_CHANGED,
@@ -56,8 +58,13 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# What Kraken answers when the account has no EV or smart charger
+# What Kraken answers when the account has no EV or smart charger. Also seen
+# for a moment while E.ON switches which car it smart-charges.
 NO_DEVICE_ERROR = "Unable to find device for given account"
+
+# What Kraken answers when it's asked too often, e.g. during a burst of
+# preference writes and their read-backs
+RATE_LIMIT_ERROR = "Too many requests"
 
 # After the CDN keeps refusing requests, stop polling for this long so a block
 # can lapse instead of being fed
@@ -115,7 +122,36 @@ def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     return code == _TOKEN_EXPIRED_CODE or "jwt" in message or "token" in message
 
 
-class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class RidesOutBlips:
+    """For coordinators: keep the last data through a brief, known E.ON error.
+
+    An error that says nothing about the data itself (E.ON asked too often,
+    or a car switch caught part-way) would otherwise make every entity
+    unavailable until the next poll, and set off automations watching them.
+    Only one missed scheduled poll is ridden out: if the last good poll was
+    two update intervals ago or more, the error is raised as usual.
+    """
+
+    data: dict[str, Any] | None
+    _good_at: datetime | None = None
+
+    def _note_good_poll(self) -> None:
+        self._good_at = dt_util.utcnow()
+
+    def _ride_out(self, err: UpdateFailed, harmless: tuple[str, ...], interval: timedelta) -> dict[str, Any]:
+        """The last data to keep showing for this error; re-raises it otherwise."""
+        if (
+            self.data is None
+            or self._good_at is None
+            or not any(text in str(err) for text in harmless)
+            or dt_util.utcnow() - self._good_at >= 2 * interval
+        ):
+            raise err
+        _LOGGER.debug("Keeping the last E.ON Next data through: %s", err)
+        return self.data
+
+
+class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator that owns the API session and keeps tokens fresh."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -191,9 +227,14 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def device_info(self) -> DeviceInfo:
         """Return DeviceInfo for the EV device (used by all entity platforms)."""
         ev_device = _ev_device(self.data)
+        name = (
+            ev_device.get("name", "E.ON Next EV")
+            if self._entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE)
+            else DEVICE_NAME
+        )
         return DeviceInfo(
             identifiers={(DOMAIN, self.account_number)},
-            name=ev_device.get("name", "E.ON Next EV"),
+            name=name,
             manufacturer=ev_device.get("make") or "E.ON Next",
             model=ev_device.get("model"),
             configuration_url="https://home.eonnext.com",
@@ -469,6 +510,15 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ── DataUpdateCoordinator hook ─────────────────────────────────────────────
 
     async def _async_update_data(self) -> dict[str, Any]:
+        """Fetch a fresh snapshot, keeping the last one through a rate limit."""
+        try:
+            data = await self._async_fetch()
+        except UpdateFailed as err:
+            return self._ride_out(err, (RATE_LIMIT_ERROR,), self._scan_interval)
+        self._note_good_poll()
+        return data
+
+    async def _async_fetch(self) -> dict[str, Any]:
         """Fetch a fresh snapshot from the Kraken GraphQL API.
 
         With the EV's device ID known, one request fetches the devices and the

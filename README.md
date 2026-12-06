@@ -37,6 +37,8 @@ To use it, go to **Settings → Dashboards → Energy**:
 
 Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. They don't include the standing charge. Recent days will be empty until E.ON Next receives the readings.
 
+Statistics aren't entity states, so they can't be shown on most cards or used in automations. For that, the **Previous Day Consumption** and **Previous Day Cost** sensors hold the totals for the latest whole day of readings, in your local time, including the 23 and 25 hour days when the clocks change. They have no state class, so they don't appear as Energy dashboard sources and nothing is counted twice. They keep their last value through a restart until the next import finishes. With more than one property on the account (for example the old and new home after moving), the total covers every property, and a day is only shown once each property has a whole day of readings for it.
+
 ### 🔋 Sensors
 
 | Entity | Description | Category |
@@ -56,7 +58,9 @@ Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT includ
 | Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
 | Electricity Tariff Ends | When your tariff agreement ends (unknown for a tariff with no end date). Agreements end at midnight, so attribute `last_day` is the last day the tariff covers - the day before. Attributes `tariff` and `renewed` (E.ON already shows the tariff that follows it) too. Six weeks before the end, if nothing follows it yet, a repair appears in Settings → System → Repairs; it clears by itself once E.ON shows your next tariff | — |
 | Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
-| Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To | As above, for gas (only if you have gas with E.ON Next) | — |
+| Electricity Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
+| Electricity Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
+| Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
@@ -73,6 +77,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Ready For Smart Charging | On when E.ON can smart-charge the car now: home, plugged in and controllable (`smart_control_capable`, `smart_control_in_progress` or `boosting`). Off when the app would show the car as unplugged or unavailable, even before any slot is planned. Unknown if E.ON doesn't report a state |
 | Electricity Off-Peak | On during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on tariffs with a cheaper off-peak rate |
 | Electricity Cheap Rate | On whenever the whole home is on the off-peak rate: in the off-peak window, or while one of E.ON's smart-charging slots is running. On [Next Drive Smart](https://www.eonnext.com/tariffs/next-drive/smart) E.ON bills the whole home at the off-peak rate during its smart-charging slots, day or night; boost charging is billed at the normal rate, so boost slots don't count. Attribute `reason` (`off_peak`, `smart_charge_slot` or none). Only created on tariffs with a cheaper off-peak rate |
+| Electricity Readings Stale / Gas Readings Stale | Diagnostic. On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` |
 
 ### 🔘 Switches
 
@@ -182,6 +187,10 @@ An account has **one** live API key. If you already use one elsewhere (e.g. Pred
 ### Upgrading from 1.1.4 or earlier
 
 After updating, Home Assistant will show a **Re-authenticate** card for E.ON Next Home under **Settings → Devices & Services**. Enter your API key there. Your entities and history are kept, and the old saved email and password are removed.
+
+### Device name
+
+The integration's device is called **E.ON Next**, so its entities are named e.g. "E.ON Next Target Charge" and keep their names if you link E.ON to another car. Installs set up before this change keep the device named after the car, as before, so nothing you have is renamed. You can rename the device yourself in **Settings → Devices & Services** either way.
 
 ---
 
