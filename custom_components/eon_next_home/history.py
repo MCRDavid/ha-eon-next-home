@@ -10,11 +10,17 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .coordinator import (
+    NO_DEVICE_ERROR,
+    RATE_LIMIT_ERROR,
+    EonNextEVCoordinator,
+    RidesOutBlips,
+    _ev_device,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -120,7 +126,7 @@ def parse_completed(data: dict[str, Any], now: datetime) -> dict[str, Any]:
     return {"total_kwh": round(total, 2), "slots": slots}
 
 
-class EonNextChargingHistoryCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class EonNextChargingHistoryCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
     """Fetches the EV's recent charging sessions and completed dispatches."""
 
     def __init__(self, hass: HomeAssistant, ev: EonNextEVCoordinator) -> None:
@@ -134,9 +140,17 @@ class EonNextChargingHistoryCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._ev = ev
 
     async def _async_update_data(self) -> dict[str, Any]:
-        data = await self._ev.async_graphql_query(
-            QUERY_CHARGING_HISTORY, {"accountNumber": self._ev.account_number}
-        )
+        try:
+            data = await self._ev.async_graphql_query(
+                QUERY_CHARGING_HISTORY, {"accountNumber": self._ev.account_number}
+            )
+        except UpdateFailed as err:
+            # While E.ON switches which car it smart-charges, it briefly has
+            # none: keep the history shown and look again next time
+            return self._ride_out(
+                err, (NO_DEVICE_ERROR, RATE_LIMIT_ERROR), timedelta(minutes=HISTORY_SCAN_INTERVAL)
+            )
+        self._note_good_poll()
         return {
             "sessions": parse_sessions(data),
             "completed": parse_completed(data, dt_util.utcnow()),
