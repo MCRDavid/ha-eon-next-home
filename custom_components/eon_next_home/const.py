@@ -11,6 +11,12 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
+# Set on entries made before 1.6 (by the minor-version migration): the device
+# keeps taking its name from the car E.ON is linked to, as it always did, so
+# nothing is renamed. New entries name the device DEVICE_NAME instead, which
+# doesn't change when E.ON is linked to another car
+CONF_NAME_DEVICE_AFTER_VEHICLE = "name_device_after_vehicle"
+DEVICE_NAME = "E.ON Next"
 CONF_STATISTICS_VERSION = "statistics_version"
 # Per fuel, how far a full re-import has got, so a failed one resumes there
 CONF_BACKFILL_PROGRESS = "backfill_progress"
@@ -158,6 +164,12 @@ GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 
 # After a failed import, try again this soon instead of waiting a whole day
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
+
+# Readings normally arrive up to 2 days late and are imported once a day, so
+# "readings up to" can be nearly 72 hours old on a normal day. Past this,
+# a whole day is overdue and the "Readings Stale" binary sensor turns on (a
+# smart meter, DCC or consent problem, or the import failing)
+READINGS_STALE_HOURS = 96
 
 # Bump to make every install re-import its full history once (e.g. after a
 # fix to how readings are fetched).

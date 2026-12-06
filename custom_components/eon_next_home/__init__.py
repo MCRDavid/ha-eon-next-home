@@ -23,6 +23,7 @@ from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_READY_BY,
     ATTR_TARGET_CHARGE,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     DOMAIN,
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
@@ -121,6 +122,27 @@ def _coordinator_for(hass: HomeAssistant, call: ServiceCall) -> EonNextEVCoordin
     return next(iter(loaded.values())).ev
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Bring an older config entry up to date.
+
+    1.2 (minor version 2): the device used to be named after the car E.ON is
+    linked to, renaming itself (and every entity's friendly name) when E.ON
+    switched cars. New entries use a fixed name; entries made before keep the
+    old behaviour so nothing of the user's is renamed.
+    """
+    if entry.version > 1:
+        # Made by a newer version of the integration: can't be read safely
+        return False
+    if entry.minor_version < 2:
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_NAME_DEVICE_AFTER_VEHICLE: True},
+            minor_version=2,
+        )
+        _LOGGER.debug("Migrated E.ON Next entry %s to version 1.2", entry.entry_id)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up E.ON Next Home from a config entry."""
     coordinator = EonNextEVCoordinator(hass, entry)
@@ -155,7 +177,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not coordinator.has_ev:
         # The EV entities are only created when an EV exists, so reload once one
         # shows up. The listener also keeps the EV coordinator polling.
-        reloading = False
+        reloading = False  # pragma: no mutate: None is falsy like False
 
         @callback
         def _reload_when_ev_appears() -> None:

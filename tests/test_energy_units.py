@@ -867,6 +867,12 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
             5.0,
         ],  # last week: A, plus B's day-by-day refetch replacing its costless chunk
     ]
+    # Each reading says which property it is for, so days are tracked per property
+    assert [[r.property_id for r in readings] for _, readings in chunks] == [
+        ["B"],
+        ["B"],
+        ["A", "B"],
+    ]
     assert seen == [
         ("first", "A", "gas", T0, end),
         ("first", "B", "gas", T0, end),
