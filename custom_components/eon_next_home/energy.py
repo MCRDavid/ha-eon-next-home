@@ -358,6 +358,10 @@ def _floor_hour(when: datetime) -> datetime:
     return when.replace(minute=0, second=0, microsecond=0)
 
 
+def _whole_hours(span: timedelta) -> int:
+    return int(span.total_seconds() // 3600)  # pragma: no mutate: same for x > 0
+
+
 def _is_gateway_timeout(err: UpdateFailed) -> bool:
     """Whether a failed query was E.ON's gateway timing out (502/503/504)."""
     cause = err.__cause__
@@ -669,12 +673,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             except UpdateFailed as err:
                 if not _is_gateway_timeout(err) or window / 2 < smallest:
                     raise
-                window = timedelta(
-                    hours=int(
-                        window.total_seconds() // 3600
-                    )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
-                    // 2
-                )
+                window = timedelta(hours=_whole_hours(window) // 2)
                 _LOGGER.info(
                     "E.ON Next timed out looking for the first %s reading; "
                     "searching %s at a time instead",
@@ -708,12 +707,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         except UpdateFailed as err:
             if not _is_gateway_timeout(err):
                 raise
-            half_hours = (
-                int(
-                    (end - start).total_seconds() // 3600
-                )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
-                // 2
-            )
+            half_hours = _whole_hours(end - start) // 2
             if half_hours < MEASUREMENTS_MIN_SPLIT_HOURS:
                 raise
             middle = start + timedelta(hours=half_hours)

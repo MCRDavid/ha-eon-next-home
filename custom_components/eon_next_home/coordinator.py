@@ -795,7 +795,12 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
         try:
             await self._ensure_valid_token()
-            data = await self._graphql_query(query, variables, mutation, retried=False)
+            data = await self._graphql_query(
+                query,
+                variables,
+                mutation,
+                retried=False,  # pragma: no mutate: None is falsy like False
+            )
         except ConfigEntryAuthFailed:
             raise
         except aiohttp.ClientConnectionError as err:

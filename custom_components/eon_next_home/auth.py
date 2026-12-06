@@ -83,7 +83,11 @@ def is_edge_block(status: int, headers: Any) -> bool:
 
     Kraken answers errors with JSON; a CloudFront/WAF block is an HTML page.
     """
-    return status == 403 and "json" not in headers.get("Content-Type", "").lower()
+    content_type = headers.get(
+        "Content-Type",
+        "",  # pragma: no mutate: "" and "XXXX" both lack "json"
+    )
+    return status == 403 and "json" not in content_type.lower()
 
 
 @asynccontextmanager
