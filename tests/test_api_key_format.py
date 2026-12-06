@@ -72,9 +72,8 @@ async def test_reconfigure_with_badly_formatted_stored_key_aborts_invalid_auth(
     recorder_mock, hass, enable_custom_integrations
 ) -> None:
     """Reconfigure reports invalid_auth, not unknown, for an unusable stored key."""
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
-
     from homeassistant import config_entries
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
 
     from custom_components.eon_next_home.const import DOMAIN
 
