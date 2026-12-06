@@ -23,6 +23,7 @@ from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_toke
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
@@ -127,6 +128,10 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data = dict(auth_data)
                 if device_id := reauth_entry.data.get(CONF_DEVICE_ID):
                     data[CONF_DEVICE_ID] = device_id
+                # An entry migrated from minor version 1 keeps its device named
+                # after the car; that migration won't run again to restore this
+                if reauth_entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE):
+                    data[CONF_NAME_DEVICE_AFTER_VEHICLE] = True
 
                 return self.async_update_reload_and_abort(reauth_entry, data=data)
 
