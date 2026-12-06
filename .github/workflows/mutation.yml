@@ -23,7 +23,7 @@ jobs:
       # any survivor is a real gap in the tests: look at the results artifact and add a test.
       MAX_SURVIVORS: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
