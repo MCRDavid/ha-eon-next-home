@@ -3,6 +3,7 @@
 The two auth calls are patched where config_flow imports them, so each step runs
 against scripted answers and no request leaves the test.
 """
+
 from __future__ import annotations
 
 from collections.abc import Generator
@@ -153,9 +154,9 @@ async def test_user_several_accounts_asks_which(
         (ValueError("boom"), "unknown"),
     ],
 )
+@pytest.mark.usefixtures("mock_setup_entry")
 async def test_user_errors_then_recovers(
     hass: HomeAssistant,
-    mock_setup_entry,
     mock_token,
     mock_accounts,
     error: Exception,
@@ -378,9 +379,7 @@ async def test_options_flow_default_and_save(
     assert entry.options[CONF_SCAN_INTERVAL] == 30
 
 
-async def test_options_flow_shows_saved_interval(
-    hass: HomeAssistant
-) -> None:
+async def test_options_flow_shows_saved_interval(hass: HomeAssistant) -> None:
     """A saved interval is the form's default next time."""
     entry = _entry(hass)
     hass.config_entries.async_update_entry(entry, options={CONF_SCAN_INTERVAL: 45})
@@ -389,9 +388,7 @@ async def test_options_flow_shows_saved_interval(
     assert key.default() == 45
 
 
-async def test_options_flow_rejects_too_short(
-    hass: HomeAssistant
-) -> None:
+async def test_options_flow_rejects_too_short(hass: HomeAssistant) -> None:
     """Intervals below the floor are refused, so E.ON isn't polled too hard."""
     entry = _entry(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
