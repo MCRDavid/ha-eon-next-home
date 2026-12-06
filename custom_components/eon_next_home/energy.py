@@ -67,7 +67,7 @@ CURRENCY = "GBP"
 
 @dataclass
 class EonNextData:
-    """Everything a config entry owns, stored in hass.data."""
+    """Everything a config entry owns, stored in entry.runtime_data."""
 
     ev: EonNextEVCoordinator
     tariffs: EonNextTariffCoordinator
@@ -88,6 +88,9 @@ def meter_identifier(account_number: str, fuel: str) -> tuple[str, str]:
 def legacy_energy_identifier(account_number: str) -> tuple[str, str]:
     """The single energy device that versions before the meter devices used."""
     return (DOMAIN, f"{account_number}_energy")
+
+
+type EonNextConfigEntry = ConfigEntry[EonNextData]
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────

@@ -212,11 +212,8 @@ def _setup_data(tariff):
     ],
 )
 async def test_the_new_entities_need_an_off_peak_rate(hass, tariff, off_peak, cheap) -> None:
-    from custom_components.eon_next_home.const import DOMAIN
-
-    entry = SimpleNamespace(entry_id="E1")
     data = _setup_data(tariff)
-    hass.data.setdefault(DOMAIN, {})["E1"] = data
+    entry = SimpleNamespace(entry_id="E1", runtime_data=data)
     added = []
     await bs.async_setup_entry(hass, entry, added.extend)
     await sn.async_setup_entry(hass, entry, added.extend)

@@ -5,14 +5,14 @@ import logging
 
 import aiohttp
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator, _ev_device
+from .energy import EonNextConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,11 +39,11 @@ mutation BoostCharge($deviceId: String!, $action: UpdateBoostChargeAction!) {
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EonNextConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up E.ON Next EV switch entities."""
-    coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
+    coordinator: EonNextEVCoordinator = entry.runtime_data.ev
     if coordinator.has_ev:
         async_add_entities([
             EonNextEVBoostChargeSwitch(coordinator),

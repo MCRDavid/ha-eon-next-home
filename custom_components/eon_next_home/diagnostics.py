@@ -10,13 +10,12 @@ from dataclasses import asdict
 from typing import Any
 
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import CONF_ACCOUNT_NUMBER, CONF_DEVICE_ID, CONF_TOKEN, DOMAIN
-from .energy import EonNextData
+from .const import CONF_ACCOUNT_NUMBER, CONF_DEVICE_ID, CONF_TOKEN
+from .energy import EonNextConfigEntry, EonNextData
 
 # Credentials, the account number, E.ON's IDs for the account's devices, and
 # the car's name (it can be one the person chose). The make, model and battery
@@ -39,10 +38,10 @@ TO_REDACT = {
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
+    hass: HomeAssistant, entry: EonNextConfigEntry
 ) -> dict[str, Any]:
     """Return redacted diagnostics for a config entry."""
-    data: EonNextData = hass.data[DOMAIN][entry.entry_id]
+    data: EonNextData = entry.runtime_data
     tariffs = data.tariffs.data or {}
     # Known limit: only the values in the entry now. A token that a refresh has
     # since replaced isn't scrubbed if an old error message quoted it. Accepted:

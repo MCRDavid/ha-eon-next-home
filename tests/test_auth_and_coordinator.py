@@ -1362,7 +1362,7 @@ async def test_unloading_the_entry_closes_its_session(
     await hass.async_block_till_done()
 
     assert session.closed
-    assert entry.entry_id not in hass.data[DOMAIN]
+    assert not hasattr(entry, "runtime_data")
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
@@ -1398,13 +1398,16 @@ async def test_a_failed_first_refresh_still_closes_the_session(
     await hass.config_entries.async_unload(entry.entry_id)  # cancels the pending retry
 
 
-async def test_a_failed_platform_unload_keeps_the_entry_data(hass) -> None:
+@pytest.mark.parametrize("result", [True, False])
+async def test_unload_returns_the_platform_unload_result(hass, result) -> None:
     entry = _integration_entry(hass)
-    hass.data[DOMAIN] = {entry.entry_id: "data"}
-    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)) as unload:
-        assert await integration.async_unload_entry(hass, entry) is False
+    with patch.object(
+        hass.config_entries,
+        "async_unload_platforms",
+        AsyncMock(return_value=result),
+    ) as unload:
+        assert await integration.async_unload_entry(hass, entry) is result
     unload.assert_awaited_once_with(entry, integration.PLATFORMS)
-    assert hass.data[DOMAIN] == {entry.entry_id: "data"}
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
@@ -1438,7 +1441,7 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     ) as background:
         assert await _set_up(hass, entry)
 
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     assert isinstance(data.ev, coord_mod.EonNextEVCoordinator)
     assert data.ev.hass is hass
     assert data.tariffs.account_number == ACCOUNT
@@ -1649,7 +1652,7 @@ async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
     assert await _set_up(hass, entry, _KrakenEV(ev_linked=False))
 
     assert entry.state is ConfigEntryState.LOADED
-    stored = hass.data[DOMAIN][entry.entry_id]
+    stored = entry.runtime_data
     assert stored.ev.has_ev is False
     assert stored.history is None
     # Only the energy entities exist: nothing hangs off the EV
@@ -1676,15 +1679,15 @@ async def test_the_entry_reloads_when_an_ev_appears_on_an_energy_only_account(
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
-        assert hass.data[DOMAIN][entry.entry_id].ev.has_ev is False
+        assert entry.runtime_data.ev.has_ev is False
 
         # A car gets linked: the next poll finds it and the entry reloads
         fake.ev_linked = True
-        await hass.data[DOMAIN][entry.entry_id].ev.async_refresh()
+        await entry.runtime_data.ev.async_refresh()
         await hass.async_block_till_done(wait_background_tasks=True)
 
         assert entry.state is ConfigEntryState.LOADED
-        stored = hass.data[DOMAIN][entry.entry_id]
+        stored = entry.runtime_data
         assert stored.ev.has_ev is True
         assert stored.history is not None
         registered = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
@@ -1712,7 +1715,7 @@ async def test_setup_wires_up_the_charging_history_coordinator(
     with patch.object(ConfigEntry, "async_create_background_task", spy):
         assert await _set_up(hass, entry, _KrakenEV())
 
-    stored = hass.data[DOMAIN][entry.entry_id]
+    stored = entry.runtime_data
     assert isinstance(stored.history, EonNextChargingHistoryCoordinator)
     assert stored.history.hass is hass
     assert stored.history._ev is stored.ev

@@ -20,7 +20,10 @@ import pytest
 import voluptuous as vol
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
 import custom_components.eon_next_home as integration
@@ -719,15 +722,15 @@ def _loaded(hass, *entry_ids):
             async_request_refresh=AsyncMock(),
         )
         coordinators[entry_id] = coordinator
-        hass.data.setdefault(DOMAIN, {})[entry_id] = SimpleNamespace(ev=coordinator)
+        entry = MockConfigEntry(domain=DOMAIN, entry_id=entry_id)
+        entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(ev=coordinator)
     return coordinators
 
 
 @pytest.fixture
 async def actions(hass):
     assert await integration.async_setup(hass, {})
-    yield
-    hass.data.pop(DOMAIN, None)
 
 
 async def test_both_actions_can_return_what_eon_holds(hass, actions) -> None:
@@ -812,6 +815,22 @@ async def test_actions_need_a_loaded_account(hass, actions) -> None:
     with pytest.raises(ServiceValidationError, match="^E.ON Next account NOPE isn't set up or hasn't finished loading$"):
         await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"config_entry_id": "NOPE"}, blocking=True)
 
+
+
+async def test_actions_skip_entries_that_are_not_loaded(hass, actions) -> None:
+    # An entry still setting up (or that failed to) has no runtime_data yet,
+    # and another integration's loaded entry isn't an E.ON account
+    MockConfigEntry(domain=DOMAIN, entry_id="E0").add_to_hass(hass)
+    other = MockConfigEntry(domain="other", entry_id="X1")
+    other.add_to_hass(hass)
+    other.runtime_data = SimpleNamespace(ev=None)
+    with pytest.raises(ServiceValidationError, match="^E.ON Next isn't set up or hasn't finished loading$"):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True)
+    with pytest.raises(ServiceValidationError, match="^E.ON Next account E0 isn't set up or hasn't finished loading$"):
+        await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {"config_entry_id": "E0"}, blocking=True)
+    coordinator = _loaded(hass, "E1")["E1"]
+    await hass.services.async_call(DOMAIN, SERVICE_REPLAN, {}, blocking=True)
+    coordinator.async_replan.assert_awaited_once()
 
 async def test_errors_reach_the_caller(hass, actions) -> None:
     coordinator = _loaded(hass, "E1")["E1"]

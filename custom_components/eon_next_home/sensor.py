@@ -13,7 +13,6 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
@@ -21,11 +20,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import (
     CURRENCY,
     DayTotal,
+    EonNextConfigEntry,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
@@ -174,11 +174,11 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: EonNextConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up E.ON Next EV and energy sensor entities."""
-    data: EonNextData = hass.data[DOMAIN][entry.entry_id]
+    data: EonNextData = entry.runtime_data
     entities: list[SensorEntity] = []
     if data.ev.has_ev:
         entities += [

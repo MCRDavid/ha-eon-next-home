@@ -872,7 +872,7 @@ async def test_an_import_with_nothing_new_keeps_the_previous_data_up_to_date_sen
     fake.readings["electricity"] = _half_hours(datetime(2026, 10, 7, tzinfo=UTC), 48 * 10, 0.25, 24.355)
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     previous = data.consumption.data["electricity"]
     assert previous == datetime(2026, 10, 17, tzinfo=UTC)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import (
     HomeAssistant,
@@ -30,6 +29,7 @@ from .const import (
 )
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import (
+    EonNextConfigEntry,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
@@ -109,7 +109,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 def _coordinator_for(hass: HomeAssistant, call: ServiceCall) -> EonNextEVCoordinator:
     """The EV coordinator an action is for: the one named, or the only one loaded."""
-    loaded = hass.data.get(DOMAIN) or {}
+    loaded: dict[str, EonNextData] = {
+        entry.entry_id: entry.runtime_data
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if hasattr(entry, "runtime_data")
+    }
     entry_id = call.data.get(ATTR_CONFIG_ENTRY_ID)
     if entry_id:
         if entry_id not in loaded:
@@ -126,7 +130,7 @@ def _coordinator_for(hass: HomeAssistant, call: ServiceCall) -> EonNextEVCoordin
     return next(iter(loaded.values())).ev
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> bool:
     """Set up E.ON Next Home from a config entry."""
     coordinator = EonNextEVCoordinator(hass, entry)
     # The coordinator owns its HTTP session. Registered before the first
@@ -193,7 +197,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, meter_readings.async_refresh(), f"{DOMAIN}_meter_readings"
     )
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
+    entry.runtime_data = EonNextData(
         ev=coordinator,
         tariffs=tariffs,
         consumption=consumption,
@@ -210,7 +214,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # refresh, so compare the options rather than reloading on every change.
     options = dict(entry.options)
 
-    async def _async_reload_on_options_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    async def _async_reload_on_options_change(
+        hass: HomeAssistant, entry: EonNextConfigEntry
+    ) -> None:
         if dict(entry.options) != options:
             await hass.config_entries.async_reload(entry.entry_id)
 
@@ -219,22 +225,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_remove_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> None:
     """Clear this entry's repair issue when the integration is removed."""
     ir.async_delete_issue(hass, DOMAIN, vehicle_link_issue_id(entry.entry_id))
 
 
 @callback
 def _remove_legacy_energy_device(
-    hass: HomeAssistant, entry: ConfigEntry, account_number: str
+    hass: HomeAssistant, entry: EonNextConfigEntry, account_number: str
 ) -> None:
     """Remove the single energy device older versions used.
 
