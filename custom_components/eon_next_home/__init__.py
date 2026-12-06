@@ -1,4 +1,5 @@
 """The E.ON Next Home integration."""
+
 from __future__ import annotations
 
 import logging
@@ -40,6 +41,7 @@ from .history import EonNextChargingHistoryCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 
 def _in_steps_of_5(value: int) -> int:
     """The target charge moves in 5% steps, as the entity and the action's slider do."""
@@ -116,7 +118,9 @@ def _coordinator_for(hass: HomeAssistant, call: ServiceCall) -> EonNextEVCoordin
             )
         return loaded[entry_id].ev
     if not loaded:
-        raise ServiceValidationError("E.ON Next isn't set up or hasn't finished loading")
+        raise ServiceValidationError(
+            "E.ON Next isn't set up or hasn't finished loading"
+        )
     if len(loaded) > 1:
         raise ServiceValidationError(
             "More than one E.ON Next account is set up; choose one with config_entry_id"
@@ -186,7 +190,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             nonlocal reloading
             if coordinator.has_ev and not reloading:
                 reloading = True
-                _LOGGER.info("An EV has appeared on the account; reloading to add its entities")
+                _LOGGER.info(
+                    "An EV has appeared on the account; reloading to add its entities"
+                )
                 hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 
         entry.async_on_unload(coordinator.async_add_listener(_reload_when_ev_appears))
@@ -209,7 +215,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # refresh, so compare the options rather than reloading on every change.
     options = dict(entry.options)
 
-    async def _async_reload_on_options_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    async def _async_reload_on_options_change(
+        hass: HomeAssistant, entry: ConfigEntry
+    ) -> None:
         if dict(entry.options) != options:
             await hass.config_entries.async_reload(entry.entry_id)
 

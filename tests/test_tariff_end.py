@@ -5,6 +5,7 @@ already fetched each agreement's end date; now it shows it, and six weeks
 before the end, if E.ON holds no follow-on agreement for that fuel, it raises
 a repair so the household can choose their next tariff in time.
 """
+
 from __future__ import annotations
 
 import copy
@@ -30,7 +31,11 @@ ACTIVE = TARIFFS["account"]["electricityAgreements"]
 
 
 def _agreement(valid_from, revoked=False, export=False):
-    return {"validFrom": valid_from, "isRevoked": revoked, "tariff": {"isExport": export}}
+    return {
+        "validFrom": valid_from,
+        "isRevoked": revoked,
+        "tariff": {"isExport": export},
+    }
 
 
 def test_the_end_date_comes_from_the_active_agreement() -> None:
@@ -45,7 +50,13 @@ def test_the_end_date_comes_from_the_active_agreement() -> None:
         # Only the active agreement itself
         ([_agreement("2026-04-29T23:00:00+00:00")], False),
         # A follow-on agreement starting when this one ends...
-        ([_agreement("2026-04-29T23:00:00+00:00"), _agreement("2027-04-29T23:00:00+00:00")], True),
+        (
+            [
+                _agreement("2026-04-29T23:00:00+00:00"),
+                _agreement("2027-04-29T23:00:00+00:00"),
+            ],
+            True,
+        ),
         # ...or later
         ([_agreement("2027-06-01T00:00:00+00:00")], True),
         # A revoked one doesn't count
@@ -66,7 +77,9 @@ def test_renewed_means_a_later_import_agreement(others, renewed) -> None:
 
 def test_an_open_ended_tariff_has_no_end_and_is_never_renewed() -> None:
     open_ended = [{**ACTIVE[0], "validTo": None}]
-    tariff = _parse_tariff("electricity", open_ended, [_agreement("2030-01-01T00:00:00+00:00")])
+    tariff = _parse_tariff(
+        "electricity", open_ended, [_agreement("2030-01-01T00:00:00+00:00")]
+    )
     assert tariff.ends is None
     assert tariff.renewed is False
 
@@ -79,7 +92,10 @@ def _with_follow_on(fuel_key):
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
 async def test_sensors_per_fuel(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     freezer.move_to("2026-11-03T05:50:00+00:00")
     await _setup(hass, FakeKraken())
@@ -90,7 +106,12 @@ async def test_sensors_per_fuel(
         assert state.attributes["tariff"] == "Next Drive Smart V6.5"
         assert state.attributes["renewed"] is False
     # Months away: no repair yet
-    assert ir.async_get(hass).async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")) is None
+    assert (
+        ir.async_get(hass).async_get_issue(
+            DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")
+        )
+        is None
+    )
 
 
 def _coordinator(hass):
@@ -112,7 +133,13 @@ def _coordinator(hass):
 )
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
 async def test_the_repair_appears_six_weeks_before_the_end(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, *, now, raised
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    *,
+    now,
+    raised,
 ) -> None:
     assert TARIFF_ENDING_WARNING_DAYS == 42
     # UK time: the agreement ends at midnight local time (23:00 UTC in BST)
@@ -122,7 +149,9 @@ async def test_the_repair_appears_six_weeks_before_the_end(
     tariffs = _coordinator(hass)
     freezer.move_to(now)
     tariffs._update_ending_issue("electricity", tariffs.data["electricity"])
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity"))
+    issue = ir.async_get(hass).async_get_issue(
+        DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")
+    )
     assert (issue is not None) is raised
     if raised:
         assert issue.translation_key == "tariff_ending"
@@ -138,7 +167,10 @@ async def test_the_repair_appears_six_weeks_before_the_end(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
 async def test_the_repair_clears_once_renewed_and_is_never_raised_without_a_date(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     await hass.config.async_set_time_zone("Europe/London")
     freezer.move_to("2026-11-03T05:50:00+00:00")
@@ -150,18 +182,36 @@ async def test_the_repair_clears_once_renewed_and_is_never_raised_without_a_date
     tariffs._update_ending_issue("gas", tariffs.data["gas"])
     assert issues.async_get_issue(DOMAIN, issue_id) is not None
     # The household picks a new tariff: E.ON now shows a follow-on agreement
-    renewed = _parse_tariff("gas", TARIFFS["account"]["gasAgreements"], [_agreement("2027-04-29T23:00:00+00:00")])
+    renewed = _parse_tariff(
+        "gas",
+        TARIFFS["account"]["gasAgreements"],
+        [_agreement("2027-04-29T23:00:00+00:00")],
+    )
     tariffs._update_ending_issue("gas", renewed)
     assert issues.async_get_issue(DOMAIN, issue_id) is None
     # An end that isn't at midnight: that day is the last one
-    midday = _parse_tariff("gas", [{**TARIFFS["account"]["gasAgreements"][0], "validTo": "2027-04-20T12:00:00+00:00"}])
+    midday = _parse_tariff(
+        "gas",
+        [
+            {
+                **TARIFFS["account"]["gasAgreements"][0],
+                "validTo": "2027-04-20T12:00:00+00:00",
+            }
+        ],
+    )
     tariffs._update_ending_issue("gas", midday)
-    assert issues.async_get_issue(DOMAIN, issue_id).translation_placeholders["last_day"] == "20 April 2027"
+    assert (
+        issues.async_get_issue(DOMAIN, issue_id).translation_placeholders["last_day"]
+        == "20 April 2027"
+    )
     # A tariff E.ON gives no name for
     unnamed = _parse_tariff("gas", TARIFFS["account"]["gasAgreements"])
     unnamed.display_name = None
     tariffs._update_ending_issue("gas", unnamed)
-    assert issues.async_get_issue(DOMAIN, issue_id).translation_placeholders["tariff"] == "your tariff"
+    assert (
+        issues.async_get_issue(DOMAIN, issue_id).translation_placeholders["tariff"]
+        == "your tariff"
+    )
     # No tariff, or one with no end date, never raises it
     tariffs._update_ending_issue("gas", None)
     tariffs._update_ending_issue("gas", SimpleNamespace(ends=None, renewed=False))
@@ -170,42 +220,78 @@ async def test_the_repair_clears_once_renewed_and_is_never_raised_without_a_date
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
 async def test_a_poll_raises_it_for_each_fuel_and_a_follow_on_clears_it(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     freezer.move_to("2027-04-01T12:00:00+00:00")
     fake = FakeKraken()
     await _setup(hass, fake)
     issues = ir.async_get(hass)
-    assert issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")) is not None
-    assert issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas")) is not None
+    assert (
+        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity"))
+        is not None
+    )
+    assert (
+        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas"))
+        is not None
+    )
     # Renewed electricity only: the next poll clears that one and keeps gas
     tariffs = _coordinator(hass)
     with patch.object(
-        tariffs._ev, "async_graphql_query", return_value=_with_follow_on("allElectricityAgreements")
+        tariffs._ev,
+        "async_graphql_query",
+        return_value=_with_follow_on("allElectricityAgreements"),
     ):
         await tariffs.async_refresh()
     assert tariffs.data["electricity"].renewed is True
-    assert issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")) is None
-    assert issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas")) is not None
+    assert (
+        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity"))
+        is None
+    )
+    assert (
+        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas"))
+        is not None
+    )
     state = hass.states.get("sensor.e_on_next_energy_electricity_tariff_ends")
     assert state.attributes["renewed"] is True
     # Then gas: its follow-on comes from the gas agreements
-    with patch.object(tariffs._ev, "async_graphql_query", return_value=_with_follow_on("allGasAgreements")):
+    with patch.object(
+        tariffs._ev,
+        "async_graphql_query",
+        return_value=_with_follow_on("allGasAgreements"),
+    ):
         await tariffs.async_refresh()
     assert tariffs.data["gas"].renewed is True
     assert tariffs.data["electricity"].renewed is False
-    assert issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas")) is None
+    assert (
+        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas")) is None
+    )
 
 
-async def test_removing_the_integration_clears_both_repairs(hass: HomeAssistant) -> None:
+async def test_removing_the_integration_clears_both_repairs(
+    hass: HomeAssistant,
+) -> None:
     for fuel in ("electricity", "gas"):
         ir.async_create_issue(
-            hass, DOMAIN, tariff_ending_issue_id(ACCOUNT, fuel), is_fixable=False,
-            severity=ir.IssueSeverity.WARNING, translation_key="tariff_ending",
+            hass,
+            DOMAIN,
+            tariff_ending_issue_id(ACCOUNT, fuel),
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="tariff_ending",
         )
-    await async_remove_entry(hass, SimpleNamespace(entry_id="E1", data={"account_number": ACCOUNT}))
+    await async_remove_entry(
+        hass, SimpleNamespace(entry_id="E1", data={"account_number": ACCOUNT})
+    )
     for fuel in ("electricity", "gas"):
-        assert ir.async_get(hass).async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, fuel)) is None
+        assert (
+            ir.async_get(hass).async_get_issue(
+                DOMAIN, tariff_ending_issue_id(ACCOUNT, fuel)
+            )
+            is None
+        )
     # An entry without an account number is left alone rather than failing
     await async_remove_entry(hass, SimpleNamespace(entry_id="E2", data={}))
 
@@ -227,16 +313,24 @@ def test_last_day() -> None:
         # Ends at midnight at the start of 30 April (BST): 29 April is its last day
         assert tariff.last_day == date(2027, 4, 29)
         # Ending part-way through a day: that day
-        assert _parse_tariff("electricity", [{**ACTIVE[0], "validTo": "2027-04-20T12:00:00+00:00"}]).last_day == date(2027, 4, 20)
+        assert _parse_tariff(
+            "electricity", [{**ACTIVE[0], "validTo": "2027-04-20T12:00:00+00:00"}]
+        ).last_day == date(2027, 4, 20)
         # Open-ended
-        assert _parse_tariff("electricity", [{**ACTIVE[0], "validTo": None}]).last_day is None
+        assert (
+            _parse_tariff("electricity", [{**ACTIVE[0], "validTo": None}]).last_day
+            is None
+        )
     finally:
         dt_util.set_default_time_zone(previous)
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
 async def test_the_sensor_shows_the_last_day(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     await hass.config.async_set_time_zone("Europe/London")
     freezer.move_to("2026-11-03T05:50:00+00:00")
@@ -247,9 +341,16 @@ async def test_the_sensor_shows_the_last_day(
     tariffs = _coordinator(hass)
     tariffs.async_set_updated_data({"electricity": None, "gas": None})
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.e_on_next_energy_gas_tariff_ends").state == "unavailable"
+    assert (
+        hass.states.get("sensor.e_on_next_energy_gas_tariff_ends").state
+        == "unavailable"
+    )
     from custom_components.eon_next_home.sensor import EonNextTariffEndsSensor
 
     sensor = EonNextTariffEndsSensor(tariffs, "gas")
     assert sensor.native_value is None
-    assert sensor.extra_state_attributes == {"tariff": None, "last_day": None, "renewed": None}
+    assert sensor.extra_state_attributes == {
+        "tariff": None,
+        "last_day": None,
+        "renewed": None,
+    }

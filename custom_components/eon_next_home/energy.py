@@ -4,6 +4,7 @@ Meter readings reach the Kraken API as a daily batch, 1-2 days after the fact,
 so they are imported into Home Assistant's long-term statistics against the
 half-hour they belong to rather than exposed as a live sensor.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -113,7 +114,9 @@ class FuelTariff:
         if self.ends is None:
             return None
         ends = dt_util.as_local(self.ends)
-        return ends.date() - timedelta(days=1) if ends.time() == time.min else ends.date()
+        return (
+            ends.date() - timedelta(days=1) if ends.time() == time.min else ends.date()
+        )
 
     @property
     def is_time_of_use(self) -> bool:
@@ -176,16 +179,22 @@ def _parse_tariff(
         unit_rate=_pence_to_pounds(tariff.get("unitRate")),
     )
     for rate in tariff.get("unitRates") or []:
-        start = dt_util.parse_datetime(rate.get("validFrom") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        end = dt_util.parse_datetime(rate.get("validTo") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        start = dt_util.parse_datetime(
+            rate.get("validFrom") or ""
+        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        end = dt_util.parse_datetime(
+            rate.get("validTo") or ""
+        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
         if start and end and rate.get("value") is not None:
-            parsed.windows.append(RateWindow(start, end, _pence_to_pounds(rate["value"])))
+            parsed.windows.append(
+                RateWindow(start, end, _pence_to_pounds(rate["value"]))
+            )
     parsed.windows.sort(key=lambda w: w.start)
-    parsed.ends = dt_util.parse_datetime(agreement.get("validTo") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    parsed.ends = dt_util.parse_datetime(
+        agreement.get("validTo") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     if parsed.ends:
-        parsed.renewed = any(
-            _starts_by(a, parsed.ends) for a in all_agreements or []
-        )
+        parsed.renewed = any(_starts_by(a, parsed.ends) for a in all_agreements or [])
 
     if parsed.unit_rate is None and not parsed.windows:
         # Day/night and other multi-register tariffs don't say when each rate applies
@@ -202,7 +211,9 @@ def _starts_by(agreement: dict[str, Any], ends: datetime) -> bool:
     """Whether this is an import agreement that starts once `ends` has come."""
     if agreement.get("isRevoked") or (agreement.get("tariff") or {}).get("isExport"):
         return False
-    start = dt_util.parse_datetime(agreement.get("validFrom") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    start = dt_util.parse_datetime(
+        agreement.get("validFrom") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     return start is not None and start >= ends
 
 
@@ -304,7 +315,9 @@ def statistic_id(account_number: str, fuel: str, kind: str) -> str:
     return f"{DOMAIN}:{slug}_{fuel}_{kind}"
 
 
-def _metadata(stat_id: str, name: str, unit: str, unit_class: str | None) -> StatisticMetaData:
+def _metadata(
+    stat_id: str, name: str, unit: str, unit_class: str | None
+) -> StatisticMetaData:
     return StatisticMetaData(
         mean_type=StatisticMeanType.NONE,
         has_sum=True,
@@ -329,8 +342,12 @@ class Reading:
 
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
-    start = dt_util.parse_datetime(node.get("startAt") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-    end = dt_util.parse_datetime(node.get("endAt") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    start = dt_util.parse_datetime(
+        node.get("startAt") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    end = dt_util.parse_datetime(
+        node.get("endAt") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     if not start or not end or node.get("value") is None:
         return None
     cost = next(
@@ -341,7 +358,9 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
         ),
         None,
     )
-    return Reading(dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost)
+    return Reading(
+        dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost
+    )
 
 
 @dataclass
@@ -380,9 +399,13 @@ def _tally_days(days: dict[date, DayTotal], readings: list[Reading]) -> None:
         total = days.setdefault(day, DayTotal(day))
         total.kwh += reading.kwh
         total.cost = (
-            None if total.cost is None or reading.cost is None else total.cost + reading.cost
+            None
+            if total.cost is None or reading.cost is None
+            else total.cost + reading.cost
         )
-        total.periods.setdefault(reading.property_id, set()).add((reading.start, reading.end))
+        total.periods.setdefault(reading.property_id, set()).add(
+            (reading.start, reading.end)
+        )
 
 
 def _latest_complete_day(days: dict[date, DayTotal]) -> DayTotal | None:
@@ -396,7 +419,9 @@ def _latest_complete_day(days: dict[date, DayTotal]) -> DayTotal | None:
     """
     properties = {p for total in days.values() for p in total.periods}
     tracked = {
-        p for p in properties if any(total.is_complete_for(p) for total in days.values())
+        p
+        for p in properties
+        if any(total.is_complete_for(p) for total in days.values())
     }
     return next(
         (
@@ -515,15 +540,21 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
                 get_last_statistics, self.hass, 1, consumption_id, True, {"sum"}
             )
             if last.get(consumption_id) and not full:
-                last_start = dt_util.utc_from_timestamp(last[consumption_id][0]["start"])
+                last_start = dt_util.utc_from_timestamp(
+                    last[consumption_id][0]["start"]
+                )
                 fetch_from = last_start - timedelta(days=CONSUMPTION_OVERLAP_DAYS)
-                bases = await self._async_sums_before(fetch_from, {consumption_id, cost_id})
+                bases = await self._async_sums_before(
+                    fetch_from, {consumption_id, cost_id}
+                )
             else:
                 fetch_from = (now - timedelta(days=CONSUMPTION_BACKFILL_DAYS)).replace(
                     hour=0, minute=0, second=0, microsecond=0
                 )
                 bases = {}
-                _LOGGER.info("Backfilling E.ON Next %s readings; this can take a minute", fuel)
+                _LOGGER.info(
+                    "Backfilling E.ON Next %s readings; this can take a minute", fuel
+                )
 
         sums = {
             consumption_id: bases.get(consumption_id, 0.0),
@@ -532,7 +563,9 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         latest: datetime | None = None
         total = uncosted = 0
         days: dict[date, DayTotal] = {}
-        async for window_end, readings in self._async_iter_readings(fuel, fetch_from, now):
+        async for window_end, readings in self._async_iter_readings(
+            fuel, fetch_from, now
+        ):
             total += len(readings)
             uncosted += sum(r.cost is None for r in readings)
             _tally_days(days, readings)
@@ -583,13 +616,30 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         for hour in sorted(hourly_kwh):
             sums[consumption_id] += hourly_kwh[hour]
             sums[cost_id] += hourly_cost.get(hour, 0.0)
-            kwh_rows.append(StatisticData(start=hour, state=round(hourly_kwh[hour], 3), sum=round(sums[consumption_id], 3)))
-            cost_rows.append(StatisticData(start=hour, state=round(hourly_cost.get(hour, 0.0), 4), sum=round(sums[cost_id], 4)))
+            kwh_rows.append(
+                StatisticData(
+                    start=hour,
+                    state=round(hourly_kwh[hour], 3),
+                    sum=round(sums[consumption_id], 3),
+                )
+            )
+            cost_rows.append(
+                StatisticData(
+                    start=hour,
+                    state=round(hourly_cost.get(hour, 0.0), 4),
+                    sum=round(sums[cost_id], 4),
+                )
+            )
 
         label = fuel.capitalize()
         async_add_external_statistics(
             self.hass,
-            _metadata(consumption_id, f"E.ON Next {label} Consumption", UnitOfEnergy.KILO_WATT_HOUR, "energy"),
+            _metadata(
+                consumption_id,
+                f"E.ON Next {label} Consumption",
+                UnitOfEnergy.KILO_WATT_HOUR,
+                "energy",
+            ),
             kwh_rows,
         )
         async_add_external_statistics(
@@ -598,10 +648,15 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             cost_rows,
         )
         _LOGGER.debug(
-            "Imported %d hours of E.ON Next %s readings from %s", len(kwh_rows), fuel, kwh_rows[0]["start"]
+            "Imported %d hours of E.ON Next %s readings from %s",
+            len(kwh_rows),
+            fuel,
+            kwh_rows[0]["start"],
         )
 
-    async def _async_sums_before(self, when: datetime, stat_ids: set[str]) -> dict[str, float]:
+    async def _async_sums_before(
+        self, when: datetime, stat_ids: set[str]
+    ) -> dict[str, float]:
         """Return each statistic's running sum just before `when`."""
         rows = await get_instance(self.hass).async_add_executor_job(
             statistics_during_period,
@@ -693,7 +748,9 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             except UpdateFailed as err:
                 if not _is_gateway_timeout(err) or window / 2 < smallest:
                     raise
-                window = timedelta(hours=int(window.total_seconds() // 3600) // 2)  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
+                window = timedelta(
+                    hours=int(window.total_seconds() // 3600) // 2
+                )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
                 _LOGGER.info(
                     "E.ON Next timed out looking for the first %s reading; "
                     "searching %s at a time instead",
@@ -721,11 +778,15 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         below that the error is raised and the import tries again later.
         """
         try:
-            return await self._async_query_measurements(property_id, fuel, start, end, limit)
+            return await self._async_query_measurements(
+                property_id, fuel, start, end, limit
+            )
         except UpdateFailed as err:
             if not _is_gateway_timeout(err):
                 raise
-            half_hours = int((end - start).total_seconds() // 3600) // 2  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
+            half_hours = (
+                int((end - start).total_seconds() // 3600) // 2
+            )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
             if half_hours < MEASUREMENTS_MIN_SPLIT_HOURS:
                 raise
             middle = start + timedelta(hours=half_hours)

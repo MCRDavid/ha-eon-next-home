@@ -3,6 +3,7 @@
 Planned dispatches say what E.ON intends to do; these say what actually happened,
 so a night where the car didn't charge (or charged away from home) is visible.
 """
+
 from __future__ import annotations
 
 import logging
@@ -119,14 +120,17 @@ def parse_completed(data: dict[str, Any], now: datetime) -> dict[str, Any]:
                 "start": d.get("start"),
                 "end": d.get("end"),
                 "energy_kwh": kwh,
-                "location": ((d.get("meta") or {}).get("location") or "").lower() or None,
+                "location": ((d.get("meta") or {}).get("location") or "").lower()
+                or None,
             }
         )
     slots.sort(key=lambda s: s["start"] or "")
     return {"total_kwh": round(total, 2), "slots": slots}
 
 
-class EonNextChargingHistoryCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
+class EonNextChargingHistoryCoordinator(
+    RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]
+):
     """Fetches the EV's recent charging sessions and completed dispatches."""
 
     def __init__(self, hass: HomeAssistant, ev: EonNextEVCoordinator) -> None:
@@ -148,7 +152,9 @@ class EonNextChargingHistoryCoordinator(RidesOutBlips, DataUpdateCoordinator[dic
             # While E.ON switches which car it smart-charges, it briefly has
             # none: keep the history shown and look again next time
             return self._ride_out(
-                err, (NO_DEVICE_ERROR, RATE_LIMIT_ERROR), timedelta(minutes=HISTORY_SCAN_INTERVAL)
+                err,
+                (NO_DEVICE_ERROR, RATE_LIMIT_ERROR),
+                timedelta(minutes=HISTORY_SCAN_INTERVAL),
             )
         self._note_good_poll()
         return {

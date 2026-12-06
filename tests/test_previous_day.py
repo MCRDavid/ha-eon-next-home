@@ -1,4 +1,5 @@
 """Tests for the previous day consumption and cost sensors."""
+
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
@@ -31,7 +32,11 @@ GAS_COST = "sensor.e_on_next_energy_gas_previous_day_cost"
 
 
 def _readings(
-    start: datetime, count: int, kwh: float = 0.5, cost: float | None = 0.1, property_id: str = ""
+    start: datetime,
+    count: int,
+    kwh: float = 0.5,
+    cost: float | None = 0.1,
+    property_id: str = "",
 ) -> list[Reading]:
     start = start.astimezone(UTC)  # as _parse_reading returns them
     return [
@@ -55,7 +60,9 @@ async def london(hass: HomeAssistant) -> None:
 # ── Pure helpers ───────────────────────────────────────────────────────────────
 
 
-async def test_a_day_runs_from_local_midnight_to_local_midnight(hass: HomeAssistant, london) -> None:
+async def test_a_day_runs_from_local_midnight_to_local_midnight(
+    hass: HomeAssistant, london
+) -> None:
     summer = DayTotal(date(2026, 7, 1))
     assert summer.start == datetime(2026, 6, 30, 23, tzinfo=UTC)
     assert summer.end == datetime(2026, 7, 1, 23, tzinfo=UTC)
@@ -83,10 +90,14 @@ async def test_a_day_is_complete_only_once_every_half_hour_is_in(
     assert set(days) == {day}
 
 
-async def test_readings_count_towards_the_local_day_they_start_in(hass: HomeAssistant, london) -> None:
+async def test_readings_count_towards_the_local_day_they_start_in(
+    hass: HomeAssistant, london
+) -> None:
     days: dict[date, DayTotal] = {}
     # 22:30 and 23:00 UTC on 1 July are 23:30 on 1 July and 00:00 on 2 July in BST
-    _tally_days(days, _readings(datetime(2026, 7, 1, 22, 30, tzinfo=UTC), 2, kwh=1.0, cost=0.25))
+    _tally_days(
+        days, _readings(datetime(2026, 7, 1, 22, 30, tzinfo=UTC), 2, kwh=1.0, cost=0.25)
+    )
     assert days[date(2026, 7, 1)].kwh == 1.0
     assert days[date(2026, 7, 2)].kwh == 1.0
     assert days[date(2026, 7, 2)].cost == 0.25
@@ -109,7 +120,9 @@ async def test_day_totals_add_up_and_a_missing_cost_leaves_the_day_uncosted(
     assert day.cost is None
 
 
-async def test_two_properties_add_up_but_each_must_cover_the_day(hass: HomeAssistant, london) -> None:
+async def test_two_properties_add_up_but_each_must_cover_the_day(
+    hass: HomeAssistant, london
+) -> None:
     days: dict[date, DayTotal] = {}
     start = datetime(2026, 11, 2, tzinfo=UTC)
     _tally_days(days, _readings(start, 24, kwh=1.0, property_id="A"))
@@ -121,17 +134,27 @@ async def test_two_properties_add_up_but_each_must_cover_the_day(hass: HomeAssis
     assert not day.is_complete_for("C")
 
 
-async def test_a_day_ahead_on_one_property_waits_for_the_other(hass: HomeAssistant, london) -> None:
+async def test_a_day_ahead_on_one_property_waits_for_the_other(
+    hass: HomeAssistant, london
+) -> None:
     """The reviewer's case: A has all of 3 Nov, B only part of it, so 2 Nov is the latest whole day."""
     days: dict[date, DayTotal] = {}
-    _tally_days(days, _readings(datetime(2026, 11, 2, tzinfo=UTC), 96, kwh=1.0, property_id="A"))
-    _tally_days(days, _readings(datetime(2026, 11, 2, tzinfo=UTC), 48 + 10, kwh=0.5, property_id="B"))
+    _tally_days(
+        days, _readings(datetime(2026, 11, 2, tzinfo=UTC), 96, kwh=1.0, property_id="A")
+    )
+    _tally_days(
+        days,
+        _readings(datetime(2026, 11, 2, tzinfo=UTC), 48 + 10, kwh=0.5, property_id="B"),
+    )
     latest = _latest_complete_day(days)
     assert latest.day == date(2026, 11, 2)
     assert latest.kwh == 48 * 1.0 + 48 * 0.5  # both properties' 2 Nov
 
     # B's 3 Nov arrives in full
-    _tally_days(days, _readings(datetime(2026, 11, 3, 5, tzinfo=UTC), 38, kwh=0.5, property_id="B"))
+    _tally_days(
+        days,
+        _readings(datetime(2026, 11, 3, 5, tzinfo=UTC), 38, kwh=0.5, property_id="B"),
+    )
     assert _latest_complete_day(days).day == date(2026, 11, 3)
 
 
@@ -140,14 +163,23 @@ async def test_a_property_without_a_whole_day_does_not_hold_the_others_back(
 ) -> None:
     """A property that has only just started (or ended part-way through a day)."""
     days: dict[date, DayTotal] = {}
-    _tally_days(days, _readings(datetime(2026, 11, 2, tzinfo=UTC), 96, kwh=1.0, property_id="A"))
-    _tally_days(days, _readings(datetime(2026, 11, 3, 12, tzinfo=UTC), 24, kwh=0.5, property_id="new"))
+    _tally_days(
+        days, _readings(datetime(2026, 11, 2, tzinfo=UTC), 96, kwh=1.0, property_id="A")
+    )
+    _tally_days(
+        days,
+        _readings(
+            datetime(2026, 11, 3, 12, tzinfo=UTC), 24, kwh=0.5, property_id="new"
+        ),
+    )
     latest = _latest_complete_day(days)
     assert latest.day == date(2026, 11, 3)
     assert latest.kwh == 48 * 1.0 + 24 * 0.5  # the new home's half day is still counted
 
 
-async def test_latest_complete_day_skips_a_partial_day(hass: HomeAssistant, london) -> None:
+async def test_latest_complete_day_skips_a_partial_day(
+    hass: HomeAssistant, london
+) -> None:
     days: dict[date, DayTotal] = {}
     assert _latest_complete_day(days) is None
     # 1 and 2 Nov in full, then half of 3 Nov
@@ -175,14 +207,22 @@ async def _refresh(hass: HomeAssistant, entry, fake: FakeKraken) -> None:
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_sensors_show_the_latest_whole_day(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, london
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    london,
 ) -> None:
     freezer.move_to("2026-11-04T21:00:00+00:00")
     fake = FakeKraken()
     # Electricity: 2 and 3 Nov in full plus 12 hours of 4 Nov; 0.25 kWh per half-hour at 24p
-    fake.readings["electricity"] = _half_hours(datetime(2026, 11, 2, tzinfo=UTC), 48 * 2 + 24, 0.25, 24.0)
+    fake.readings["electricity"] = _half_hours(
+        datetime(2026, 11, 2, tzinfo=UTC), 48 * 2 + 24, 0.25, 24.0
+    )
     # Gas: 2 Nov in full, 3 Nov partial
-    fake.readings["gas"] = _half_hours(datetime(2026, 11, 2, tzinfo=UTC), 48 + 10, 1.0, 6.0)
+    fake.readings["gas"] = _half_hours(
+        datetime(2026, 11, 2, tzinfo=UTC), 48 + 10, 1.0, 6.0
+    )
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
 
@@ -208,7 +248,9 @@ async def test_sensors_show_the_latest_whole_day(
     assert float(hass.states.get(GAS_COST).state) == pytest.approx(48.0 * 0.06)
 
     # The rest of 4 Nov arrives the next day
-    fake.readings["electricity"] += _half_hours(datetime(2026, 11, 4, 12, tzinfo=UTC), 24, 0.5, 24.0)
+    fake.readings["electricity"] += _half_hours(
+        datetime(2026, 11, 4, 12, tzinfo=UTC), 24, 0.5, 24.0
+    )
     freezer.move_to("2026-11-05T21:00:00+00:00")
     await _refresh(hass, entry, fake)
     assert float(hass.states.get(ELEC_KWH).state) == pytest.approx(6.0 + 12.0)
@@ -223,11 +265,17 @@ async def test_sensors_show_the_latest_whole_day(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_sensors_are_unknown_until_a_whole_day_is_in(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, london
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    london,
 ) -> None:
     freezer.move_to("2026-11-04T21:00:00+00:00")
     fake = FakeKraken()
-    fake.readings["electricity"] = _half_hours(datetime(2026, 11, 3, tzinfo=UTC), 20, 0.25, 24.0)
+    fake.readings["electricity"] = _half_hours(
+        datetime(2026, 11, 3, tzinfo=UTC), 20, 0.25, 24.0
+    )
     await _setup(hass, fake)
     await async_wait_recording_done(hass)
 
@@ -239,7 +287,11 @@ async def test_sensors_are_unknown_until_a_whole_day_is_in(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_cost_is_unknown_when_a_half_hour_has_no_cost(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, london
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    london,
 ) -> None:
     freezer.move_to("2026-11-04T21:00:00+00:00")
     fake = FakeKraken()
@@ -259,17 +311,34 @@ async def test_cost_is_unknown_when_a_half_hour_has_no_cost(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_last_values_are_restored_until_the_import_finishes(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, london
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    london,
 ) -> None:
     freezer.move_to("2026-11-04T21:00:00+00:00")
-    attrs = {"date": "2026-11-02", "start": "2026-11-02T00:00:00+00:00", "end": "2026-11-03T00:00:00+00:00"}
+    attrs = {
+        "date": "2026-11-02",
+        "start": "2026-11-02T00:00:00+00:00",
+        "end": "2026-11-03T00:00:00+00:00",
+    }
     mock_restore_cache_with_extra_data(
         hass,
         [
-            (State(ELEC_KWH, "12.5", attrs), {"native_value": 12.5, "native_unit_of_measurement": "kWh"}),
-            (State(ELEC_COST, "3.1", attrs), {"native_value": 3.1, "native_unit_of_measurement": "GBP"}),
+            (
+                State(ELEC_KWH, "12.5", attrs),
+                {"native_value": 12.5, "native_unit_of_measurement": "kWh"},
+            ),
+            (
+                State(ELEC_COST, "3.1", attrs),
+                {"native_value": 3.1, "native_unit_of_measurement": "GBP"},
+            ),
             # Restored from before this sensor had a day: nothing to bring back
-            (State(GAS_KWH, "unknown", {}), {"native_value": None, "native_unit_of_measurement": "kWh"}),
+            (
+                State(GAS_KWH, "unknown", {}),
+                {"native_value": None, "native_unit_of_measurement": "kWh"},
+            ),
         ],
     )
     fake = FakeKraken()  # no readings at all, so the import finds no whole day
@@ -288,17 +357,33 @@ async def test_last_values_are_restored_until_the_import_finishes(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_a_new_day_replaces_the_restored_one(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, london
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    london,
 ) -> None:
     freezer.move_to("2026-11-04T21:00:00+00:00")
-    attrs = {"date": "2026-11-01", "start": "2026-11-01T00:00:00+00:00", "end": "2026-11-02T00:00:00+00:00"}
+    attrs = {
+        "date": "2026-11-01",
+        "start": "2026-11-01T00:00:00+00:00",
+        "end": "2026-11-02T00:00:00+00:00",
+    }
     mock_restore_cache_with_extra_data(
         hass,
-        [(State(ELEC_COST, "9.99", attrs), {"native_value": 9.99, "native_unit_of_measurement": "GBP"})],
+        [
+            (
+                State(ELEC_COST, "9.99", attrs),
+                {"native_value": 9.99, "native_unit_of_measurement": "GBP"},
+            )
+        ],
     )
     fake = FakeKraken()
     rows = _half_hours(datetime(2026, 11, 3, tzinfo=UTC), 48, 0.25, 24.0)
-    rows[5] = {**rows[5], "metaData": {"statistics": []}}  # so the new day's cost is unknown
+    rows[5] = {
+        **rows[5],
+        "metaData": {"statistics": []},
+    }  # so the new day's cost is unknown
     fake.readings["electricity"] = rows
     await _setup(hass, fake)
     await async_wait_recording_done(hass)
