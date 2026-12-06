@@ -1,6 +1,6 @@
 """Tariff and meter-reading coordinators for E.ON Next Home.
 
-Meter readings reach the Kraken API as a daily batch, 1–2 days after the fact,
+Meter readings reach the Kraken API as a daily batch, 1-2 days after the fact,
 so they are imported into Home Assistant's long-term statistics against the
 half-hour they belong to rather than exposed as a live sensor.
 """
