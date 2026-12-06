@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 
 import aiohttp
-
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -45,10 +44,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV switch entities."""
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([
-        EonNextEVBoostChargeSwitch(coordinator),
-        EonNextEVSmartControlSwitch(coordinator),
-    ])
+    if coordinator.has_ev:
+        async_add_entities([
+            EonNextEVBoostChargeSwitch(coordinator),
+            EonNextEVSmartControlSwitch(coordinator),
+        ])
 
 
 class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], SwitchEntity):
@@ -66,7 +66,7 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
 
     # Sources that indicate a boost/manual dispatch is active.
     # "bump-charge" confirmed from live API response.
-    BOOST_SOURCES = {"bump-charge", "boost"}
+    BOOST_SOURCES = frozenset({"bump-charge", "boost"})
 
     def __init__(self, coordinator: EonNextEVCoordinator) -> None:
         """Initialise the switch."""

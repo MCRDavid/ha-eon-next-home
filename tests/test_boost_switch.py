@@ -9,7 +9,10 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-from custom_components.eon_next_home.switch import MUTATION_BOOST_CHARGE, EonNextEVBoostChargeSwitch
+from custom_components.eon_next_home.switch import (
+    MUTATION_BOOST_CHARGE,
+    EonNextEVBoostChargeSwitch,
+)
 
 
 def _switch(device_id="DEV1", dispatches=()):
