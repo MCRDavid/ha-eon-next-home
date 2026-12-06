@@ -5,6 +5,7 @@ rate-limits them; the charging history also when E.ON briefly has no car while
 switching which one it smart-charges. Only one missed scheduled poll is ridden
 out.
 """
+
 from __future__ import annotations
 
 import logging
@@ -46,7 +47,12 @@ async def ev(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="A-1",
-        data={"account_number": "A-1", "api_key": "k", "token": "t", "token_expiry": int(time.time()) + 10_000},
+        data={
+            "account_number": "A-1",
+            "api_key": "k",
+            "token": "t",
+            "token_expiry": int(time.time()) + 10_000,
+        },
         options={"scan_interval": 15},
     )
     entry.add_to_hass(hass)
@@ -57,7 +63,11 @@ async def ev(hass):
 
 async def _poll(coordinator, at, result):
     """One refresh at this time, the fetch returning or raising `result`."""
-    fetch = AsyncMock(side_effect=result) if isinstance(result, Exception) else AsyncMock(return_value=result)
+    fetch = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, Exception)
+        else AsyncMock(return_value=result)
+    )
     with patch.object(coordinator, "_async_fetch", fetch), patch(NOW, return_value=at):
         await coordinator.async_refresh()
 
@@ -66,7 +76,9 @@ async def _poll(coordinator, at, result):
 
 
 async def test_a_rate_limit_keeps_the_last_data(ev, caplog) -> None:
-    caplog.set_level(logging.DEBUG, logger="custom_components.eon_next_home.coordinator")
+    caplog.set_level(
+        logging.DEBUG, logger="custom_components.eon_next_home.coordinator"
+    )
     await _poll(ev, T0, SNAPSHOT)
     await _poll(ev, T0 + timedelta(minutes=15), RATE_LIMITED)
     assert ev.last_update_success
@@ -83,9 +95,11 @@ async def test_a_rate_limit_on_the_first_poll_is_a_failure(ev) -> None:
 async def test_data_from_anywhere_but_a_poll_is_not_kept(ev) -> None:
     # e.g. shown by a write before any poll worked: how old it is isn't known
     ev.async_set_updated_data(SNAPSHOT)
-    with patch.object(ev, "_async_fetch", AsyncMock(side_effect=RATE_LIMITED)), patch(
-        NOW, return_value=T0
-    ), pytest.raises(UpdateFailed):
+    with (
+        patch.object(ev, "_async_fetch", AsyncMock(side_effect=RATE_LIMITED)),
+        patch(NOW, return_value=T0),
+        pytest.raises(UpdateFailed),
+    ):
         await ev._async_update_data()
 
 
@@ -98,9 +112,13 @@ async def test_other_errors_still_fail(ev) -> None:
 
 async def test_a_lost_sign_in_is_not_ridden_out(ev) -> None:
     await _poll(ev, T0, SNAPSHOT)
-    with patch.object(ev, "_async_fetch", AsyncMock(side_effect=ConfigEntryAuthFailed("expired"))), patch(
-        NOW, return_value=T0 + timedelta(minutes=1)
-    ), pytest.raises(ConfigEntryAuthFailed):
+    with (
+        patch.object(
+            ev, "_async_fetch", AsyncMock(side_effect=ConfigEntryAuthFailed("expired"))
+        ),
+        patch(NOW, return_value=T0 + timedelta(minutes=1)),
+        pytest.raises(ConfigEntryAuthFailed),
+    ):
         await ev._async_update_data()
 
 
@@ -131,7 +149,12 @@ async def test_the_users_scan_interval_sets_the_limit(hass) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="A-2",
-        data={"account_number": "A-2", "api_key": "k", "token": "t", "token_expiry": int(time.time()) + 10_000},
+        data={
+            "account_number": "A-2",
+            "api_key": "k",
+            "token": "t",
+            "token_expiry": int(time.time()) + 10_000,
+        },
         options={"scan_interval": 5},
     )
     entry.add_to_hass(hass)
@@ -148,7 +171,10 @@ async def test_the_users_scan_interval_sets_the_limit(hass) -> None:
 
 async def test_the_poll_itself_is_unchanged(ev) -> None:
     # _async_update_data still runs the real fetch: a failure there is raised as before
-    with patch.object(ev, "async_graphql_query", AsyncMock(side_effect=OFFLINE)), pytest.raises(UpdateFailed):
+    with (
+        patch.object(ev, "async_graphql_query", AsyncMock(side_effect=OFFLINE)),
+        pytest.raises(UpdateFailed),
+    ):
         await ev._async_update_data()
 
 
@@ -156,13 +182,19 @@ async def test_the_poll_itself_is_unchanged(ev) -> None:
 
 
 async def _history_poll(history, ev, at, result):
-    query = AsyncMock(side_effect=result) if isinstance(result, Exception) else AsyncMock(return_value=result)
+    query = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, Exception)
+        else AsyncMock(return_value=result)
+    )
     with patch.object(ev, "async_graphql_query", query), patch(NOW, return_value=at):
         await history.async_refresh()
 
 
 @pytest.mark.parametrize("err", [NO_DEVICE, RATE_LIMITED])
-async def test_history_keeps_its_data_through_a_car_switch_or_rate_limit(hass, ev, err) -> None:
+async def test_history_keeps_its_data_through_a_car_switch_or_rate_limit(
+    hass, ev, err
+) -> None:
     history = EonNextChargingHistoryCoordinator(hass, ev)
     await _history_poll(history, ev, T0, {"devices": [], "completedDispatches": []})
     shown = history.data
@@ -195,7 +227,13 @@ async def test_history_rides_out_one_missed_poll(hass, ev, minutes, kept) -> Non
 
 # ── Tariffs and meter readings ─────────────────────────────────────────────────
 
-TARIFFS_REPLY = {"account": {"properties": [{"id": "42"}], "electricityAgreements": [], "gasAgreements": []}}
+TARIFFS_REPLY = {
+    "account": {
+        "properties": [{"id": "42"}],
+        "electricityAgreements": [],
+        "gasAgreements": [],
+    }
+}
 
 
 async def _tariff_poll(tariffs, at, result):
@@ -241,7 +279,9 @@ async def test_tariffs_rate_limited_from_the_start_fail(hass) -> None:
 
 def _readings(hass):
     entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION})
-    return _consumption(hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()})
+    return _consumption(
+        hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()}
+    )
 
 
 async def _readings_poll(readings, at, results):
@@ -260,14 +300,18 @@ async def _readings_poll(readings, at, results):
 async def test_readings_keep_their_data_through_a_rate_limit(hass) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
-    await _readings_poll(readings, T0 + timedelta(days=1), {"electricity": RATE_LIMITED, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(days=1), {"electricity": RATE_LIMITED, "gas": T0}
+    )
     assert readings.last_update_success
     assert readings.data == {"electricity": T0, "gas": T0}
     # ...and tries again in an hour, as after any failed import
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
 
 
-async def test_a_fuel_imported_before_the_rate_limit_shows_its_new_readings(hass) -> None:
+async def test_a_fuel_imported_before_the_rate_limit_shows_its_new_readings(
+    hass,
+) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
     later = T0 + timedelta(days=1)
@@ -278,11 +322,17 @@ async def test_a_fuel_imported_before_the_rate_limit_shows_its_new_readings(hass
 async def test_readings_go_back_to_daily_after_a_good_import(hass) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
-    await _readings_poll(readings, T0 + timedelta(days=1), {"electricity": RATE_LIMITED, "gas": T0})
-    await _readings_poll(readings, T0 + timedelta(days=1, hours=1), {"electricity": T0, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(days=1), {"electricity": RATE_LIMITED, "gas": T0}
+    )
+    await _readings_poll(
+        readings, T0 + timedelta(days=1, hours=1), {"electricity": T0, "gas": T0}
+    )
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
     # The count starts again from that import
-    await _readings_poll(readings, T0 + timedelta(days=3), {"electricity": RATE_LIMITED, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(days=3), {"electricity": RATE_LIMITED, "gas": T0}
+    )
     assert readings.last_update_success
 
 
@@ -290,7 +340,9 @@ async def test_readings_go_back_to_daily_after_a_good_import(hass) -> None:
 async def test_readings_ride_out_one_missed_daily_import(hass, hours, kept) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
-    await _readings_poll(readings, T0 + timedelta(hours=hours), {"electricity": RATE_LIMITED, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(hours=hours), {"electricity": RATE_LIMITED, "gas": T0}
+    )
     assert readings.last_update_success is kept
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
 
@@ -298,6 +350,8 @@ async def test_readings_ride_out_one_missed_daily_import(hass, hours, kept) -> N
 async def test_readings_still_fail_on_other_errors(hass) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
-    await _readings_poll(readings, T0 + timedelta(days=1), {"electricity": OFFLINE, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(days=1), {"electricity": OFFLINE, "gas": T0}
+    )
     assert not readings.last_update_success
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
