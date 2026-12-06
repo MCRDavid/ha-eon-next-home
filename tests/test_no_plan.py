@@ -246,7 +246,7 @@ async def test_when_the_grace_period_ends_it_asks_for_a_poll(hass: HomeAssistant
     written = []
     sensor.async_write_ha_state = lambda: written.append(sensor.is_on)
     # The poll it asks for arrives as a coordinator update
-    sensor.coordinator.async_request_refresh = AsyncMock(side_effect=lambda: sensor._handle_coordinator_update())
+    sensor.coordinator.async_request_refresh = AsyncMock(side_effect=sensor._handle_coordinator_update)
     await sensor.async_added_to_hass()
     assert sensor._unsub_wake is not None
     freezer.move_to(NOW + timedelta(minutes=15))
