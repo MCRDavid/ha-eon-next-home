@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -20,7 +21,8 @@ from homeassistant.util import dt as dt_util
 from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
-from .energy_entity import EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
+from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
 
 
 def _smart_control_ready(data: dict[str, Any]) -> bool | None:
@@ -34,6 +36,29 @@ def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     if not isinstance(state, str) or not state:
         return None
     return state.upper() in SMART_CONTROL_READY_STATES
+
+
+def _ready_by_after(moment: datetime, data: dict[str, Any] | None) -> datetime | None:
+    """The first ready-by time after `moment`, in Home Assistant's time zone.
+
+    Each day of the week has its own ready-by time in E.ON's schedules, so the
+    days from `moment` onwards are tried in turn. None if E.ON holds no times.
+    """
+    by_day: dict[str, time] = {}
+    for s in (_ev_device(data).get("preferences") or {}).get("schedules") or []:
+        parsed = dt_util.parse_time((s or {}).get("time") or "")  # pragma: no mutate: parse_time("") and ("XXXX") are both None
+        if parsed and s.get("dayOfWeek"):
+            by_day[s["dayOfWeek"]] = parsed
+    local = dt_util.as_local(moment)
+    for offset in range(8):  # pragma: no mutate: 8 days already covers every weekday, including today's next week
+        day = local.date() + timedelta(days=offset)
+        ready = by_day.get(day.strftime("%A").upper())
+        if ready is None:
+            continue
+        candidate = datetime.combine(day, ready, tzinfo=local.tzinfo)
+        if candidate > moment:
+            return candidate
+    return None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -85,15 +110,25 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV and energy binary sensor entities."""
     data: EonNextData = hass.data[DOMAIN][entry.entry_id]
-    entities: list[BinarySensorEntity] = [
-        EonNextEVBinarySensor(data.ev, description)
-        for description in BINARY_SENSOR_DESCRIPTIONS
-    ]
-    entities.append(EonNextSlotActiveBinarySensor(data.ev))
-    entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
+    entities: list[BinarySensorEntity] = []
+    if data.ev.has_ev:
+        entities += [
+            EonNextEVBinarySensor(data.ev, description)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+        ]
+        entities.append(EonNextSlotActiveBinarySensor(data.ev))
+        entities.append(EonNextPlanLateBinarySensor(data.ev))
+        entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
-    if electricity and electricity.is_time_of_use:
+    if electricity and electricity.off_peak_rate is not None:
+        # Only with a cheaper rate to compare against: a time-of-use tariff
+        # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
+        entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
+    if data.meter_info is not None and "electricity" in meter_fuels(
+        data.meter_info, data.consumption.fuels
+    ):
+        entities.append(EonNextConsumerAccessDeviceBinarySensor(data.meter_info))
     async_add_entities(entities)
 
 
@@ -189,15 +224,9 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         self._attr_device_info = coordinator.device_info
         self._unsub_boundary: CALLBACK_TYPE | None = None
 
-    def _slots(self) -> list[tuple[Any, Any]]:
-        slots = []
-        for d in (self.coordinator.data or {}).get("plannedDispatches") or []:
-            start = dt_util.parse_datetime(d.get("start") or "")
-            end = dt_util.parse_datetime(d.get("end") or "")
-            # Skip slots without a UTC offset: they can't be compared with an aware "now".
-            if start and end and start.tzinfo and end.tzinfo:
-                slots.append((start, end))
-        return sorted(slots)
+    def _slots(self) -> list[tuple[datetime, datetime]]:
+        # Every planned slot, boost included: the car is charging either way
+        return smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
 
     @property
     def is_on(self) -> bool | None:
@@ -252,15 +281,70 @@ class EonNextSlotActiveBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Bin
         await super().async_will_remove_from_hass()
 
 
+class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+    """On when E.ON's planned charging finishes after the car's ready-by time.
+
+    The deadline is the first ready-by time after the plan's first slot starts
+    (each day of the week can have its own), so a plan from 21:30 to 07:00
+    against a 04:00 ready-by time is late, and so is what's left of it at 02:00.
+    Off when nothing is planned; unknown when E.ON holds no ready-by times.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_name = "Smart Charge Plan Late"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: EonNextEVCoordinator) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.account_number}_plan_late"
+        self._attr_device_info = coordinator.device_info
+
+    def _plan(self) -> tuple[datetime | None, datetime | None]:
+        """(when the plan finishes, the ready-by time it has to meet)."""
+        slots = smart_slots(self.coordinator.data, smart_only=False)  # pragma: no mutate: None and False are both falsy
+        if not slots:
+            return None, None
+        return max(end for _, end in slots), _ready_by_after(slots[0][0], self.coordinator.data)
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True if the plan finishes after the ready-by time."""
+        if not self.coordinator.data:
+            return None
+        plan_end, deadline = self._plan()
+        if plan_end is None:
+            return False
+        if deadline is None:
+            return None
+        return plan_end > deadline
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """When the plan finishes, the ready-by time it's measured against, and how late it is."""
+        plan_end, deadline = self._plan()
+        late = (
+            int((plan_end - deadline).total_seconds() // 60)
+            if plan_end and deadline and plan_end > deadline
+            else 0
+        )
+        return {
+            "plan_end": plan_end.isoformat() if plan_end else None,
+            "ready_by": deadline.isoformat() if deadline else None,
+            "minutes_late": late,
+        }
+
+
 class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
-    """On while the electricity rate is the tariff's cheapest (e.g. Next Drive 00:00–06:00)."""
+    """On while the electricity rate is the tariff's cheapest (e.g. Next Drive 00:00-06:00)."""
 
     _attr_icon = "mdi:clock-time-twelve-outline"
 
     def __init__(self, coordinator: EonNextTariffCoordinator) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, "electricity", "off_peak")
-        self._attr_name = "Electricity Off-Peak"
+        self._attr_name = "Off-Peak"
 
     @property
     def is_on(self) -> bool | None:
@@ -270,3 +354,61 @@ class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
             return None
         rate = tariff.rate_at(dt_util.utcnow())
         return None if rate is None else rate <= tariff.off_peak_rate
+
+
+class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
+    """On whenever electricity is at the off-peak rate for the whole home.
+
+    That's the tariff's off-peak window, or (on Next Drive Smart) any time one
+    of E.ON's smart-charging slots is running. Boost charging doesn't count.
+    """
+
+    _attr_icon = "mdi:home-lightning-bolt-outline"
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator, ev, "cheap_rate")
+        self._attr_name = "Cheap Rate"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True while the whole home is on the off-peak rate."""
+        tariff = self.tariff
+        if not tariff or tariff.off_peak_rate is None:
+            return None
+        return self.cheap_reason() is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why it's cheap: "off_peak", "smart_charge_slot" or None."""
+        return {"reason": self.cheap_reason()}
+
+
+class EonNextConsumerAccessDeviceBinarySensor(EonNextMeterEntity, BinarySensorEntity):
+    """On when a consumer access device (CAD) is paired with the smart meter.
+
+    A CAD (e.g. a Glow or Hildebrand display, or E.ON's own) is the only way to
+    get live readings; E.ON Next's API itself is 1 to 2 days behind.
+    """
+
+    _attr_icon = "mdi:access-point"
+    _attr_name = "Consumer Access Device"
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator) -> None:
+        """Initialise the binary sensor on the electricity meter."""
+        super().__init__(coordinator, "electricity", "consumer_access_device")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True if a CAD is on the meter's home area network."""
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.consumer_access_device is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The paired device's make and model."""
+        cad = self.coordinator.data.consumer_access_device if self.coordinator.data else None
+        if cad is None:
+            return None
+        return {"manufacturer": cad.manufacturer, "model": cad.model}

@@ -15,8 +15,14 @@ from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.eon_next_home import coordinator as coord_mod
-from custom_components.eon_next_home.binary_sensor import EonNextVehicleLinkProblemBinarySensor
-from custom_components.eon_next_home.const import DOMAIN, QUERY_EV_DATA, VEHICLE_LINK_BROKEN_STATES
+from custom_components.eon_next_home.binary_sensor import (
+    EonNextVehicleLinkProblemBinarySensor,
+)
+from custom_components.eon_next_home.const import (
+    DOMAIN,
+    QUERY_EV_DATA,
+    VEHICLE_LINK_BROKEN_STATES,
+)
 from custom_components.eon_next_home.coordinator import vehicle_link_problem
 
 
@@ -65,7 +71,7 @@ def test_failed_authorisation_is_a_problem_and_keeps_alerts() -> None:
 
 
 def test_broken_states() -> None:
-    assert VEHICLE_LINK_BROKEN_STATES == {"AUTHENTICATION_FAILED", "LOST_CONNECTION"}
+    assert {"AUTHENTICATION_FAILED", "LOST_CONNECTION"} == VEHICLE_LINK_BROKEN_STATES
 
 
 # ── Binary sensor ───────────────────────────────────────────────────────────

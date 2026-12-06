@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -22,7 +22,6 @@ from custom_components.eon_next_home.const import DOMAIN
 from custom_components.eon_next_home.energy import _parse_tariff, statistic_id
 
 ACCOUNT = "A-1234ABCD"
-UTC = timezone.utc
 
 
 def _rate(start: str, end: str, value: float) -> dict:
@@ -206,7 +205,7 @@ async def _hourly(hass: HomeAssistant, stat_id: str) -> list[dict]:
     return rows.get(stat_id, [])
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_entities_and_boundaries(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -215,29 +214,29 @@ async def test_entities_and_boundaries(
     fake = FakeKraken()
     await _setup(hass, fake)
 
-    rate = hass.states.get("sensor.e_on_next_energy_electricity_current_rate")
+    rate = hass.states.get("sensor.e_on_next_electricity_meter_current_rate")
     assert rate is not None, [s.entity_id for s in hass.states.async_all()]
     assert float(rate.state) == pytest.approx(0.07619)
     assert rate.attributes["unit_of_measurement"] == "GBP/kWh"
     assert rate.attributes["next_rate"] == pytest.approx(0.24355)
     assert rate.attributes["current_rate_ends"] == "2026-11-03T06:00:00+00:00"
-    assert hass.states.get("binary_sensor.e_on_next_energy_electricity_off_peak").state == "on"
-    assert float(hass.states.get("sensor.e_on_next_energy_gas_current_rate").state) == pytest.approx(0.0628005)
-    assert float(hass.states.get("sensor.e_on_next_energy_electricity_standing_charge").state) == pytest.approx(0.57143)
-    assert hass.states.get("binary_sensor.e_on_next_energy_gas_off_peak") is None
+    assert hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state == "on"
+    assert float(hass.states.get("sensor.e_on_next_gas_meter_current_rate").state) == pytest.approx(0.0628005)
+    assert float(hass.states.get("sensor.e_on_next_electricity_meter_standing_charge").state) == pytest.approx(0.57143)
+    assert hass.states.get("binary_sensor.e_on_next_gas_meter_off_peak") is None
 
     freezer.move_to("2026-11-03T06:00:01+00:00")
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert float(hass.states.get("sensor.e_on_next_energy_electricity_current_rate").state) == pytest.approx(0.24355)
-    assert hass.states.get("binary_sensor.e_on_next_energy_electricity_off_peak").state == "off"
+    assert float(hass.states.get("sensor.e_on_next_electricity_meter_current_rate").state) == pytest.approx(0.24355)
+    assert hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state == "off"
 
 
 async def _no_sleep(_seconds: float) -> None:
     """The frozen test clock never lets the pause between pages elapse."""
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_statistics_backfill_and_overlap(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -262,7 +261,7 @@ async def test_statistics_backfill_and_overlap(
     gas = await _hourly(hass, statistic_id(ACCOUNT, "gas", "consumption"))
     assert gas[-1]["sum"] == pytest.approx(0.5 * 48 * 26)
 
-    readings_up_to = hass.states.get("sensor.e_on_next_energy_electricity_readings_up_to")
+    readings_up_to = hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to")
     assert readings_up_to.state == "2026-11-02T00:00:00+00:00"
 
     # Next day: one more day arrives and an earlier half-hour is corrected upward
@@ -288,10 +287,10 @@ async def test_statistics_backfill_and_overlap(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 27 + 0.5)
     sums = [r["sum"] for r in rows]
     assert sums == sorted(sums)  # never decreases across the re-imported boundary
-    assert hass.states.get("sensor.e_on_next_energy_electricity_readings_up_to").state == "2026-11-03T00:00:00+00:00"
+    assert hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to").state == "2026-11-03T00:00:00+00:00"
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_full_reimport_after_upgrade(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -325,7 +324,7 @@ async def test_full_reimport_after_upgrade(
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
 
 
-@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_failed_reimport_resumes(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
