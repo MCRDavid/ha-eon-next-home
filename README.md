@@ -56,10 +56,11 @@ Statistics aren't entity states, so they can't be shown on most cards or used in
 | Electricity Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
 | Electricity Effective Rate | The rate the whole home is actually paying now: the same as Electricity Current Rate, except during one of E.ON's smart-charging slots, when it's the off-peak rate (see Electricity Cheap Rate). Use it to price your usage. Attribute `reason`. Only created on tariffs with a cheaper off-peak rate |
 | Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
+| Electricity Tariff Ends | When your tariff agreement ends (unknown for a tariff with no end date). Agreements end at midnight, so attribute `last_day` is the last day the tariff covers - the day before. Attributes `tariff` and `renewed` (E.ON already shows the tariff that follows it) too. Six weeks before the end, if nothing follows it yet, a repair appears in Settings → System → Repairs; it clears by itself once E.ON shows your next tariff | — |
 | Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
 | Electricity Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
 | Electricity Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
-| Gas Current Rate / Standing Charge / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
+| Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
