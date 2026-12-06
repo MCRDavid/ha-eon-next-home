@@ -37,7 +37,7 @@ To use it, go to **Settings → Dashboards → Energy**:
 
 Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. They don't include the standing charge. Recent days will be empty until E.ON Next receives the readings.
 
-Statistics aren't entity states, so they can't be shown on most cards or used in automations. For that, the **Previous Day Consumption** and **Previous Day Cost** sensors hold the totals for the latest whole day of readings, in your local time, including the 23 and 25 hour days when the clocks change. They have no state class, so they don't appear as Energy dashboard sources and nothing is counted twice.
+Statistics aren't entity states, so they can't be shown on most cards or used in automations. For that, the **Previous Day Consumption** and **Previous Day Cost** sensors hold the totals for the latest whole day of readings, in your local time, including the 23 and 25 hour days when the clocks change. They have no state class, so they don't appear as Energy dashboard sources and nothing is counted twice. They keep their last value through a restart until the next import finishes. With more than one property on the account (for example the old and new home after moving), the total covers every property, and a day is only shown once each property has a whole day of readings for it.
 
 ### 🔋 Sensors
 
