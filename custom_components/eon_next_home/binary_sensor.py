@@ -57,14 +57,15 @@ def _schedule_after(
     by_day: dict[str, tuple[time, Any]] = {}
     for s in (_ev_device(data).get("preferences") or {}).get("schedules") or []:
         parsed = dt_util.parse_time(
-            (s or {}).get("time") or ""
-        )  # pragma: no mutate: parse_time("") and ("XXXX") are both None
+            (s or {}).get("time")
+            or ""  # pragma: no mutate: parse_time("") and ("XXXX") are both None
+        )
         if parsed and s.get("dayOfWeek"):
             by_day[s["dayOfWeek"]] = (parsed, s.get("max"))
     local = dt_util.as_local(moment)
-    for offset in range(
-        8
-    ):  # pragma: no mutate: 8 days already covers every weekday, including today's next week
+    # 8 days already covers every weekday, including today's next week
+    days = 8  # pragma: no mutate
+    for offset in range(days):
         day = local.date() + timedelta(days=offset)
         found = by_day.get(day.strftime("%A").upper())
         if found is None:
@@ -396,8 +397,10 @@ class EonNextNoPlanBinarySensor(
     plan after the car is plugged in or the preferences change. Only a poll
     made once the grace period is up can turn it on, so it never judges on
     data from before E.ON had time to plan; when the grace period ends it asks
-    for that poll rather than waiting for the next scheduled one. Unknown when
-    E.ON doesn't report the car's charge or holds no target.
+    for that poll rather than waiting for the next scheduled one. A poll that
+    kept the last data through a rate limit (RidesOutBlips) brings nothing new,
+    so it confirms nothing. Unknown when E.ON doesn't report the car's charge
+    or holds no target.
     """
 
     _attr_attribution = ATTRIBUTION
@@ -418,6 +421,10 @@ class EonNextNoPlanBinarySensor(
             None  # pragma: no mutate: None and "" are both falsy
         )
         self._unsub_wake: CALLBACK_TYPE | None = None
+        # The data last tracked: a ridden-out poll hands back this same object
+        self._seen: dict[str, Any] | None = (
+            None  # pragma: no mutate: no coordinator data is "" either
+        )
 
     def _check(self) -> dict[str, Any]:
         """Whether the car is waiting for a plan, and what that's judged on."""
@@ -430,9 +437,11 @@ class EonNextNoPlanBinarySensor(
         target = found[1] if found else None
         if target is not None and limit is not None:
             target = min(target, limit)
-        if (
-            str(status.get("currentState") or "").upper() != "SMART_CONTROL_CAPABLE"
-        ):  # pragma: no mutate: "" and "XXXX" are both not capable
+        state = str(
+            status.get("currentState")
+            or ""  # pragma: no mutate: "" and "XXXX" are both not capable
+        )
+        if state.upper() != "SMART_CONTROL_CAPABLE":
             waiting: bool | None = False
         elif smart_slots(
             data, smart_only=False
@@ -455,6 +464,8 @@ class EonNextNoPlanBinarySensor(
         if self._unsub_wake:
             self._unsub_wake()
             self._unsub_wake = None
+        fresh = self.coordinator.data is not self._seen
+        self._seen = self.coordinator.data
         if not self._check()["waiting"]:
             self._since = self._confirmed = (
                 None  # pragma: no mutate: None and "" are both falsy
@@ -462,7 +473,8 @@ class EonNextNoPlanBinarySensor(
             return
         now = dt_util.utcnow()
         self._since = self._since or now
-        self._confirmed = now
+        if fresh:
+            self._confirmed = now
         due = self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
         if due > now and self.hass:
             self._unsub_wake = async_track_point_in_utc_time(

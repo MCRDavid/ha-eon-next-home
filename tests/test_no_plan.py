@@ -10,6 +10,8 @@ minutes, as E.ON takes a few minutes to plan.
 
 from __future__ import annotations
 
+import copy
+import time
 import zoneinfo
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -18,11 +20,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.eon_next_home import binary_sensor as bs
-from custom_components.eon_next_home.const import NO_PLAN_GRACE_MINUTES
+from custom_components.eon_next_home.const import DOMAIN, NO_PLAN_GRACE_MINUTES
+from custom_components.eon_next_home.coordinator import EonNextEVCoordinator
 
 LONDON = zoneinfo.ZoneInfo("Europe/London")
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
@@ -91,6 +98,12 @@ def _update(sensor, data, when):
         sensor._track()
 
 
+def _poll(sensor):
+    """A poll with new data (a new object, as every real poll brings)."""
+    sensor.coordinator.data = _data()
+    sensor._handle_coordinator_update()
+
+
 def test_identity() -> None:
     sensor = _sensor(_data())
     assert sensor.unique_id == "A-1_no_plan"
@@ -125,6 +138,88 @@ def test_plugged_in_below_target_with_no_plan_turns_on_after_the_grace_period() 
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is True
         assert sensor.extra_state_attributes["waiting_since"] == NOW.isoformat()
+
+
+def test_a_poll_that_kept_the_last_data_confirms_nothing() -> None:
+    # A rate-limited poll ridden out by RidesOutBlips hands back the same data
+    # object; it says nothing about whether E.ON has planned since
+    sensor = _sensor(_data())
+    seen = _data()
+    _update(sensor, seen, NOW)
+    _update(sensor, seen, NOW + timedelta(minutes=15))
+    with _at(NOW + timedelta(minutes=15)):
+        assert sensor.is_on is False
+        assert sensor.extra_state_attributes["waiting_since"] == NOW.isoformat()
+    # The next real poll, still with no plan, does
+    _update(sensor, _data(), NOW + timedelta(minutes=17))
+    with _at(NOW + timedelta(minutes=17)):
+        assert sensor.is_on is True
+
+
+def test_once_on_a_kept_poll_leaves_it_on() -> None:
+    sensor = _sensor(_data())
+    _update(sensor, _data(), NOW)
+    confirmed = _data()
+    _update(sensor, confirmed, NOW + timedelta(minutes=15))
+    _update(sensor, confirmed, NOW + timedelta(minutes=17))
+    with _at(NOW + timedelta(minutes=17)):
+        assert sensor.is_on is True
+
+
+def test_kept_data_showing_a_plan_still_clears_it() -> None:
+    # Clearing doesn't need fresh data: any sign of a plan ends the wait
+    sensor = _sensor(_data())
+    _update(sensor, _data(), NOW)
+    planned = _data(state="SMART_CONTROL_IN_PROGRESS", slots=[SLOT])
+    _update(sensor, planned, NOW + timedelta(minutes=5))
+    _update(sensor, planned, NOW + timedelta(minutes=16))
+    with _at(NOW + timedelta(minutes=16)):
+        assert sensor.is_on is False
+        assert sensor.extra_state_attributes["waiting_since"] is None
+
+
+async def test_a_rate_limited_refresh_confirms_nothing(hass: HomeAssistant) -> None:
+    # End to end with the real coordinator: the refresh the grace period asks
+    # for is rate-limited, so the sensor stays off until a real poll
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="A-1",
+        data={
+            "account_number": "A-1",
+            "api_key": "k",
+            "token": "t",
+            "token_expiry": int(time.time()) + 10_000,
+        },
+        options={"scan_interval": 15},
+    )
+    entry.add_to_hass(hass)
+    coordinator = EonNextEVCoordinator(hass, entry)
+    sensor = bs.EonNextNoPlanBinarySensor(coordinator)
+    limited = UpdateFailed(
+        "GraphQL errors: Too many requests. (There were too many requests. Please try again later.)"
+    )
+
+    async def poll(when, result):
+        fetch = (
+            AsyncMock(side_effect=result)
+            if isinstance(result, Exception)
+            else AsyncMock(return_value=result)
+        )
+        with patch.object(coordinator, "_async_fetch", fetch), _at(when):
+            await coordinator.async_refresh()
+            sensor._track()
+
+    try:
+        await poll(NOW, _data())
+        await poll(NOW + timedelta(minutes=15), limited)
+        assert coordinator.last_update_success
+        with _at(NOW + timedelta(minutes=15)):
+            assert sensor.is_on is False
+        await poll(NOW + timedelta(minutes=17), _data())
+        with _at(NOW + timedelta(minutes=17)):
+            assert sensor.is_on is True
+    finally:
+        await coordinator._session.close()
 
 
 def test_a_plan_made_before_the_next_poll_never_turns_it_on() -> None:
@@ -220,7 +315,7 @@ def test_the_target_is_the_next_ready_by_days() -> None:
     data = _data(soc="85.00", limit=None, schedules=schedules)
     sensor = _sensor(data)
     _update(sensor, data, NOW)
-    _update(sensor, data, NOW + timedelta(minutes=15))
+    _update(sensor, copy.deepcopy(data), NOW + timedelta(minutes=15))
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is True
         assert sensor.extra_state_attributes["target_charge"] == 90.0
@@ -235,7 +330,7 @@ def test_the_cars_limit_caps_the_target() -> None:
     )
     sensor = _sensor(data)
     _update(sensor, data, NOW)
-    _update(sensor, data, NOW + timedelta(minutes=15))
+    _update(sensor, copy.deepcopy(data), NOW + timedelta(minutes=15))
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is True
         assert sensor.extra_state_attributes["target_charge"] == 75
@@ -269,7 +364,7 @@ def test_the_state_is_matched_whatever_its_case() -> None:
     data = _data(state="smart_control_capable")
     sensor = _sensor(data)
     _update(sensor, data, NOW)
-    _update(sensor, data, NOW + timedelta(minutes=15))
+    _update(sensor, copy.deepcopy(data), NOW + timedelta(minutes=15))
     with _at(NOW + timedelta(hours=1)):
         assert sensor.is_on is True
 
@@ -283,7 +378,7 @@ async def test_when_the_grace_period_ends_it_asks_for_a_poll(
     sensor.async_write_ha_state = lambda: written.append(sensor.is_on)
     # The poll it asks for arrives as a coordinator update
     sensor.coordinator.async_request_refresh = AsyncMock(
-        side_effect=sensor._handle_coordinator_update
+        side_effect=lambda: _poll(sensor)
     )
     await sensor.async_added_to_hass()
     assert sensor._unsub_wake is not None
@@ -303,22 +398,22 @@ async def test_a_coordinator_update_rearms_and_writes(
     sensor = _sensor(_data(), hass)
     written = []
     sensor.async_write_ha_state = lambda: written.append(sensor.is_on)
-    sensor._handle_coordinator_update()
+    _poll(sensor)
     assert written == [False]
     first = sensor._unsub_wake
     assert first is not None
     # The next update keeps the same start and replaces the wake-up
     freezer.move_to(NOW + timedelta(minutes=5))
-    sensor._handle_coordinator_update()
+    _poll(sensor)
     assert sensor._since == NOW
     assert sensor._unsub_wake is not None and sensor._unsub_wake is not first
     # At the very moment the grace period ends, or after, there's nothing to wake for
     freezer.move_to(NOW + timedelta(minutes=15))
-    sensor._handle_coordinator_update()
+    _poll(sensor)
     assert sensor._unsub_wake is None
     assert written[-1] is True
     freezer.move_to(NOW + timedelta(minutes=16))
-    sensor._handle_coordinator_update()
+    _poll(sensor)
     assert sensor._unsub_wake is None
     assert written[-1] is True
 
