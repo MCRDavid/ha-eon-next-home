@@ -6,6 +6,9 @@
         "description": "Enter your E.ON Next account API key. It starts with sk_live_. E.ON Next's website doesn't show it, so sign in at eonnext.com and follow the [setup guide]({key_help_url}) to get it in one step on a computer.",
         "data": {
           "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your E.ON Next account API key, which starts with sk_live_. The README explains how to get it."
         }
       },
       "account": {
@@ -13,6 +16,9 @@
         "description": "Your login can see more than one E.ON Next account (for example an import account and a solar export account). Choose the account that has your smart charger or EV.",
         "data": {
           "account_number": "Account number"
+        },
+        "data_description": {
+          "account_number": "The E.ON Next account to use, as shown on your bills."
         }
       },
       "reauth_confirm": {
@@ -20,6 +26,9 @@
         "description": "E.ON Next no longer accepts the saved key. Enter your current account API key (it starts with sk_live_). The [setup guide]({key_help_url}) shows how to get it from eonnext.com in one step.",
         "data": {
           "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your E.ON Next account API key, which starts with sk_live_. The README explains how to get it."
         }
       },
       "reconfigure": {
@@ -27,6 +36,9 @@
         "description": "Choose which E.ON Next account this integration should use.",
         "data": {
           "account_number": "Account number"
+        },
+        "data_description": {
+          "account_number": "The E.ON Next account to use, as shown on your bills."
         }
       }
     },
@@ -57,6 +69,7 @@
           "adaptive_polling": "Adaptive polling"
         },
         "data_description": {
+          "scan_interval": "How often to check E.ON Next for charger and smart charging updates. Meter readings and tariffs follow their own schedule.",
           "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan. Otherwise the scan interval above."
         }
       }
