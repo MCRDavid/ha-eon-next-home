@@ -177,7 +177,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not coordinator.has_ev:
         # The EV entities are only created when an EV exists, so reload once one
         # shows up. The listener also keeps the EV coordinator polling.
-        reloading = False
+        reloading = False  # pragma: no mutate: None is falsy like False
 
         @callback
         def _reload_when_ev_appears() -> None:
