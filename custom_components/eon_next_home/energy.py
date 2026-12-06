@@ -180,11 +180,13 @@ def _parse_tariff(
     )
     for rate in tariff.get("unitRates") or []:
         start = dt_util.parse_datetime(
-            rate.get("validFrom") or ""
-        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+            rate.get("validFrom")
+            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        )
         end = dt_util.parse_datetime(
-            rate.get("validTo") or ""
-        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+            rate.get("validTo")
+            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        )
         if start and end and rate.get("value") is not None:
             parsed.windows.append(
                 RateWindow(start, end, _pence_to_pounds(rate["value"]))
@@ -343,11 +345,13 @@ class Reading:
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
     start = dt_util.parse_datetime(
-        node.get("startAt") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        node.get("startAt")
+        or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    )
     end = dt_util.parse_datetime(
-        node.get("endAt") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        node.get("endAt")
+        or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    )
     if not start or not end or node.get("value") is None:
         return None
     cost = next(
@@ -435,6 +439,10 @@ def _latest_complete_day(days: dict[date, DayTotal]) -> DayTotal | None:
 
 def _floor_hour(when: datetime) -> datetime:
     return when.replace(minute=0, second=0, microsecond=0)
+
+
+def _whole_hours(span: timedelta) -> int:
+    return int(span.total_seconds() // 3600)  # pragma: no mutate: same for x > 0
 
 
 def _is_gateway_timeout(err: UpdateFailed) -> bool:
@@ -748,9 +756,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             except UpdateFailed as err:
                 if not _is_gateway_timeout(err) or window / 2 < smallest:
                     raise
-                window = timedelta(
-                    hours=int(window.total_seconds() // 3600) // 2
-                )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
+                window = timedelta(hours=_whole_hours(window) // 2)
                 _LOGGER.info(
                     "E.ON Next timed out looking for the first %s reading; "
                     "searching %s at a time instead",
@@ -784,9 +790,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         except UpdateFailed as err:
             if not _is_gateway_timeout(err):
                 raise
-            half_hours = (
-                int((end - start).total_seconds() // 3600) // 2
-            )  # pragma: no mutate: int(x / 3600) == int(x // 3600) for x > 0
+            half_hours = _whole_hours(end - start) // 2
             if half_hours < MEASUREMENTS_MIN_SPLIT_HOURS:
                 raise
             middle = start + timedelta(hours=half_hours)
