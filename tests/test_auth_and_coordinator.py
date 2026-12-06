@@ -1401,7 +1401,7 @@ async def test_update_recovers_when_the_stored_id_is_rejected(make_coord) -> Non
 
 
 async def test_update_treats_an_account_with_no_ev_as_having_no_devices(
-    make_coord,
+    make_coord, caplog
 ) -> None:
     """Energy-only customers: Kraken has no device to find, which is not a failure."""
     coord = make_coord(
@@ -1415,12 +1415,19 @@ async def test_update_treats_an_account_with_no_ev_as_having_no_devices(
             "GraphQL errors: Unable to find device for given account."
         )
     )
-    with patch.object(coord, "async_graphql_query", q):
+    with (
+        caplog.at_level(logging.DEBUG, logger=coord_mod.__name__),
+        patch.object(coord, "async_graphql_query", q),
+    ):
         data = await coord._async_update_data()
     assert data["devices"] == []
     assert data["flexPlannedDispatches"] == []
     assert data["plannedDispatches"] == []
     q.assert_awaited_once()
+    assert (
+        "No EV device on the account (GraphQL errors: Unable to find device "
+        "for given account.)"
+    ) in caplog.messages
     coord.data = data
     assert coord.has_ev is False
     assert coord.ev_device_id is None
