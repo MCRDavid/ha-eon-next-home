@@ -1,6 +1,6 @@
 """Tariff and meter-reading coordinators for E.ON Next Home.
 
-Meter readings reach the Kraken API as a daily batch, 1–2 days after the fact,
+Meter readings reach the Kraken API as a daily batch, 1-2 days after the fact,
 so they are imported into Home Assistant's long-term statistics against the
 half-hour they belong to rather than exposed as a live sensor.
 """
@@ -56,6 +56,7 @@ from .coordinator import EonNextEVCoordinator
 
 if TYPE_CHECKING:
     from .history import EonNextChargingHistoryCoordinator
+    from .meter_reading import EonNextMeterReadingCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +73,8 @@ class EonNextData:
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+    # What each meter reads (meter_reading.py)
+    meter_readings: EonNextMeterReadingCoordinator | None = None
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────

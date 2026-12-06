@@ -20,6 +20,12 @@ CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
 MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
 
+# Adaptive polling (opt-in): poll every MIN_SCAN_INTERVAL minutes for a short
+# while after the car is plugged in or unplugged or E.ON changes its plan (when
+# E.ON is working out what to do); the scan interval the rest of the time
+CONF_ADAPTIVE_POLLING = "adaptive_polling"
+ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
+
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
 # from obtainKrakenToken, so we authenticate with the account's live API key.
@@ -117,7 +123,7 @@ WEEKEND = ("SATURDAY", "SUNDAY")
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
 TARIFF_SCAN_INTERVAL = 60  # minutes
-# Meter readings arrive as a daily batch 1–2 days late, so once a day is enough
+# Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
 # (each HA start also runs an import).
 CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
 # Each run re-imports this many days so late or corrected half-hours are picked up.
@@ -228,6 +234,98 @@ MEASUREMENT_FILTERS = {
     "gas": {"gasFilters": {"readingFrequencyType": "THIRTY_MIN_INTERVAL"}},
 }
 
+# ── Meter register readings ─────────────────────────────────────────────────────
+# electricityMeterReadings/gasMeterReadings (the website's readings history) only
+# hold billing reads: opening, closing, periodic and customer-submitted. The
+# smart meter's own daily register reads (supplyPoint.readings ACCUMULATION) are
+# not usable on E.ON Next because most come back exactly doubled. So the meter
+# reading sensor is the latest billing read plus the consumption recorded since,
+# in the meter's own units (kWh for electricity, m³ for gas).
+METER_READING_SCAN_INTERVAL = 6 * 60  # minutes; new data arrives once a day
+# Kraken caps connection pages; a page of days covers over three months
+SUPPLY_POINT_READINGS_PAGE_SIZE = 100
+SUPPLY_POINT_MARKETS = {"electricity": "GBR_ELECTRICITY", "gas": "GBR_GAS"}
+# supplyPoint.readings units for each meter unit this sensor supports
+SUPPLY_POINT_UNITS = {"kWh": "KILOWATT_HOURS", "m³": "METERS_CUBED"}
+
+QUERY_METERS = """
+query GetMeters($accountNumber: String!) {
+  account(accountNumber: $accountNumber) {
+    properties {
+      electricityMeterPoints {
+        mpan
+        direction
+        meters(includeInactive: false) { id consumptionUnits }
+      }
+      gasMeterPoints {
+        mprn
+        meters(includeInactive: false) { id consumptionUnits }
+      }
+    }
+  }
+}
+"""
+
+_METER_READINGS_FIELDS = """
+    edges {
+      node {
+        readAt
+        source
+        registers { name value isQuarantined }
+      }
+    }
+"""
+
+# Newest first. A few rows, so a quarantined (disputed) latest read can be skipped
+QUERY_METER_READINGS = {
+    "electricity": f"""
+query GetElectricityMeterReadings($accountNumber: String!, $meterId: String!) {{
+  electricityMeterReadings(accountNumber: $accountNumber, meterId: $meterId, first: 5) {{
+{_METER_READINGS_FIELDS}
+  }}
+}}
+""",
+    "gas": f"""
+query GetGasMeterReadings($accountNumber: String!, $meterId: String!) {{
+  gasMeterReadings(accountNumber: $accountNumber, meterId: $meterId, first: 5) {{
+{_METER_READINGS_FIELDS}
+  }}
+}}
+""",
+}
+
+# Consumption per day in the meter's own units (gas in m³, not kWh). A range
+# that starts part-way through a day comes back with that day cut short at
+# the start, so starting at the billing read's time counts only usage after it.
+QUERY_SUPPLY_POINT_USAGE = """
+query GetSupplyPointUsage(
+  $identifier: String!, $marketName: String!, $startAt: DateTime!, $endAt: DateTime!,
+  $first: Int!, $after: String
+) {
+  supplyPoint(externalIdentifier: $identifier, marketName: $marketName) {
+    readings(
+      startAt: $startAt, endAt: $endAt, readingType: INTERVAL,
+      timeGranularity: DAY, timezone: "Europe/London"
+    ) {
+      importReadings(first: $first, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        edges {
+          node {
+            value
+            units
+            intervalStart
+            intervalEnd
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
 # Writes the EV's charging preferences (replaces setVehicleChargePreferences, whose
 # removal date has passed). Takes one schedule per day of the week, and Kraken
 # rejects a write whose days differ, so every day gets the same values.
@@ -238,6 +336,35 @@ mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
   }
 }
 """
+
+# Read back after every write: E.ON can accept a change and still not keep it
+# (it sometimes resets the car to its own defaults), so a write is only
+# confirmed once E.ON shows the new schedules
+QUERY_DEVICE_PREFERENCES = """
+query GetDevicePreferences($accountNumber: String!) {
+  devices(accountNumber: $accountNumber) {
+    id
+    name
+    deviceType
+    preferences { schedules { dayOfWeek time max } }
+  }
+}
+"""
+
+# Used when E.ON reports no preferences to fill a value the caller didn't give
+DEFAULT_TARGET_SOC = 80
+DEFAULT_READY_BY = "07:00"
+
+# Fired when the target charge or ready-by time changes. changed_by is
+# "home_assistant" (a write from this integration, once E.ON confirms it) or
+# "outside_home_assistant" (the E.ON Next app, or E.ON itself)
+EVENT_PREFERENCES_CHANGED = f"{DOMAIN}_preferences_changed"
+
+SERVICE_SET_CHARGE_PREFERENCES = "set_charge_preferences"
+SERVICE_REPLAN = "replan"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_TARGET_CHARGE = "target_charge"
+ATTR_READY_BY = "ready_by"
 
 # SmartFlexDeviceState values in which Kraken can smart-charge the car right now
 # (at home, plugged in and controllable). Any other state means E.ON can't plan:
