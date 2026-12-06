@@ -18,9 +18,6 @@ jobs:
       - run: pip install -r requirements_test.txt
       - run: pytest --cov=custom_components.eon_next_home --cov-branch --cov-report=term-missing
 
-      # CRAP = complexity^2 * (1 - coverage)^3 + complexity, per function. It fails a change
-      # that adds a function that is both complex and under-tested. 30 is the usual ceiling;
-      # aim for 10 or less on new code. Fully covered code scores its complexity.
       - name: CRAP score
         run: |
           pip install crap4py==0.1.1
