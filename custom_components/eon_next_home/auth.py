@@ -70,10 +70,11 @@ def set_cookie_names(headers: Any) -> list[str]:
     Names only: cookie values can identify a session, so they are never logged.
     """
     return [
-        cookie.split("=", 1)[0].strip()
+        cookie.split("=", 1)[0].strip()  # pragma: no mutate: [0] ignores maxsplit
         for cookie in headers.getall(
-            "Set-Cookie", []
-        )  # pragma: no mutate: lookup is case-insensitive and [0] ignores maxsplit
+            "Set-Cookie",  # pragma: no mutate: lookup is case-insensitive
+            [],
+        )
     ]
 
 

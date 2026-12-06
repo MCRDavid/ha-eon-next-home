@@ -117,8 +117,9 @@ def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     the token, so an unrelated "...expired" error can't apply a change twice.
     """
     message = (
-        error.get("message") or ""
-    ).lower()  # pragma: no mutate: any non-empty default lacks "expired"
+        error.get("message")
+        or ""  # pragma: no mutate: a non-empty default lacks "expired"
+    ).lower()
     if "expired" not in message:
         return False
     if not strict:
