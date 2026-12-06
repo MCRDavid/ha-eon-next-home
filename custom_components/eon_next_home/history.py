@@ -3,6 +3,7 @@
 Planned dispatches say what E.ON intends to do; these say what actually happened,
 so a night where the car didn't charge (or charged away from home) is visible.
 """
+
 from __future__ import annotations
 
 import logging
@@ -113,7 +114,8 @@ def parse_completed(data: dict[str, Any], now: datetime) -> dict[str, Any]:
                 "start": d.get("start"),
                 "end": d.get("end"),
                 "energy_kwh": kwh,
-                "location": ((d.get("meta") or {}).get("location") or "").lower() or None,
+                "location": ((d.get("meta") or {}).get("location") or "").lower()
+                or None,
             }
         )
     slots.sort(key=lambda s: s["start"] or "")
