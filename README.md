@@ -52,6 +52,7 @@ Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT includ
 | Last Charging Session | kWh added in the most recent finished charging session (E.ON lists a session once it ends; brief connections that added nothing are skipped). Attributes `start`, `end`, `soc_change`, `soc_final` and `recent_sessions` (the last 10, including any that added nothing). Updated every 30 minutes | — |
 | Charged Last 24 Hours | kWh delivered in E.ON's completed charging slots over the last 24 hours. Attribute `slots` (each with `energy_kwh` and `location`: `at_home` / `away`). Updated every 30 minutes | — |
 | Electricity Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
+| Electricity Effective Rate | The rate the whole home is actually paying now: the same as Electricity Current Rate, except during one of E.ON's smart-charging slots, when it's the off-peak rate (see Electricity Cheap Rate). Use it to price your usage. Attribute `reason`. Only created on tariffs with a cheaper off-peak rate |
 | Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
 | Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
 | Gas Current Rate / Standing Charge / Readings Up To | As above, for gas (only if you have gas with E.ON Next) | — |
@@ -65,10 +66,13 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Charger Online | Whether the smart charger has an active connection to E.ON Next's servers |
 | Smart Charging Scheduled | Whether dispatch windows are currently planned |
 | Smart Charge Slot Active | On only while now is inside one of the planned slots (so gaps between split slots read as off). Switches exactly at each slot boundary. Attributes `current_slot_end`, `next_slot_start` |
+| Smart Charge Plan Late | On when E.ON's planned charging finishes after the ready-by time, so the car won't be ready in time (changing the target charge and back usually makes E.ON plan again). The deadline is the first ready-by time after the plan's first slot starts, using that day's time. Off when nothing is planned; unknown if E.ON holds no ready-by times. Attributes `plan_end`, `ready_by` and `minutes_late` |
 | Smart Charge Device Active | Whether the Kraken device is registered and live |
 | Vehicle Link Problem | On when E.ON reports a problem with its link to the car: one of its alert messages, a lost connection or a failed authorisation with the car maker. Until it's fixed E.ON plans no charging. Attributes `details`, `alerts` (message and time) and `reauthentication_supported`. A repair also appears under Settings → Repairs while it's on |
 | Ready For Smart Charging | On when E.ON can smart-charge the car now: home, plugged in and controllable (`smart_control_capable`, `smart_control_in_progress` or `boosting`). Off when the app would show the car as unplugged or unavailable, even before any slot is planned. Unknown if E.ON doesn't report a state |
-| Electricity Off-Peak | On during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on time-of-use tariffs |
+| Electricity Off-Peak | On during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on tariffs with a cheaper off-peak rate |
+| Electricity Cheap Rate | On whenever the whole home is on the off-peak rate: in the off-peak window, or while one of E.ON's smart-charging slots is running. On [Next Drive Smart](https://www.eonnext.com/tariffs/next-drive/smart) E.ON bills the whole home at the off-peak rate during its smart-charging slots, day or night; boost charging is billed at the normal rate, so boost slots don't count. Attribute `reason` (`off_peak`, `smart_charge_slot` or none). Only created on tariffs with a cheaper off-peak rate |
+| Electricity Readings Stale / Gas Readings Stale | Diagnostic. On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` |
 
 ### 🔘 Switches
 
@@ -88,6 +92,46 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Entity | Description | Category |
 |--------|-------------|----------|
 | Ready By | Time the car should be fully charged by | Config |
+
+E.ON keeps the target charge and ready-by time together, so changing one sends the other back as E.ON holds it right now (read fresh, not from the last poll). Every change is then read back from E.ON: if E.ON doesn't keep it, you get an error saying what it shows instead.
+
+### ▶️ Actions
+
+| Action | What it does |
+|--------|--------------|
+| `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100% in steps of 5), the ready-by time (`ready_by`, hours and minutes: seconds are dropped) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds |
+| `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards. Refuses if E.ON holds no charging preferences, rather than creating some |
+
+Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
+
+```yaml
+action: eon_next_home.set_charge_preferences
+data:
+  target_charge: 100
+  ready_by: "04:00"
+```
+
+### 📣 Events
+
+`eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
+
+- `home_assistant`: this integration, once E.ON has confirmed the change
+- `outside_home_assistant`: the E.ON Next app, or E.ON itself. E.ON sometimes resets a car to its own defaults (e.g. 80% by 08:00) after syncing with it, which this catches at the next poll, or straight away if it happens to a change Home Assistant has just made
+
+The event data also has `target_charge`, `ready_by`, `same_every_day`, `previous_target_charge`, `previous_ready_by`, `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll after start-up or when E.ON switches to another car. To put your settings back when E.ON changes them:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: eon_next_home_preferences_changed
+    event_data:
+      changed_by: outside_home_assistant
+actions:
+  - action: eon_next_home.set_charge_preferences
+    data:
+      target_charge: 100
+      ready_by: "04:00"
+```
 
 ---
 
@@ -156,7 +200,8 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
-- Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setVehicleChargePreferences` mutation
+- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
+- Setting the **Target Charge** or **Ready By** entities (or the `set_charge_preferences` action) writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key
 - All API calls are made over HTTPS
@@ -166,6 +211,8 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 ## Contributions
 
 Pull requests are welcome. If you find a bug or want to request a feature (e.g. solar or export), please open an [issue](https://github.com/callumeveratt/ha-eon-next-home/issues).
+
+When reporting a bug, attach the integration's diagnostics: **Settings → Devices & services → E.ON Next Home → ⋮ → Download diagnostics**. It holds what the integration last read from E.ON Next (the car's status and charging plan, tariff rates, when each part last updated and any error) with the API key, access token, account number, E.ON's device IDs and the car's name removed.
 
 ---
 

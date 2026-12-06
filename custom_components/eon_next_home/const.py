@@ -20,6 +20,12 @@ CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
 MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
 
+# Adaptive polling (opt-in): poll every MIN_SCAN_INTERVAL minutes for a short
+# while after the car is plugged in or unplugged or E.ON changes its plan (when
+# E.ON is working out what to do); the scan interval the rest of the time
+CONF_ADAPTIVE_POLLING = "adaptive_polling"
+ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
+
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
 # from obtainKrakenToken, so we authenticate with the account's live API key.
@@ -117,7 +123,7 @@ WEEKEND = ("SATURDAY", "SUNDAY")
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
 TARIFF_SCAN_INTERVAL = 60  # minutes
-# Meter readings arrive as a daily batch 1–2 days late, so once a day is enough
+# Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
 # (each HA start also runs an import).
 CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
 # Each run re-imports this many days so late or corrected half-hours are picked up.
@@ -143,6 +149,12 @@ GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 
 # After a failed import, try again this soon instead of waiting a whole day
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
+
+# Readings normally arrive up to 2 days late and are imported once a day, so
+# "readings up to" can be nearly 72 hours old on a normal day. Past this,
+# a whole day is overdue and the "Readings Stale" binary sensor turns on (a
+# smart meter, DCC or consent problem, or the import failing)
+READINGS_STALE_HOURS = 96
 
 # Bump to make every install re-import its full history once (e.g. after a
 # fix to how readings are fetched).
@@ -238,6 +250,35 @@ mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
   }
 }
 """
+
+# Read back after every write: E.ON can accept a change and still not keep it
+# (it sometimes resets the car to its own defaults), so a write is only
+# confirmed once E.ON shows the new schedules
+QUERY_DEVICE_PREFERENCES = """
+query GetDevicePreferences($accountNumber: String!) {
+  devices(accountNumber: $accountNumber) {
+    id
+    name
+    deviceType
+    preferences { schedules { dayOfWeek time max } }
+  }
+}
+"""
+
+# Used when E.ON reports no preferences to fill a value the caller didn't give
+DEFAULT_TARGET_SOC = 80
+DEFAULT_READY_BY = "07:00"
+
+# Fired when the target charge or ready-by time changes. changed_by is
+# "home_assistant" (a write from this integration, once E.ON confirms it) or
+# "outside_home_assistant" (the E.ON Next app, or E.ON itself)
+EVENT_PREFERENCES_CHANGED = f"{DOMAIN}_preferences_changed"
+
+SERVICE_SET_CHARGE_PREFERENCES = "set_charge_preferences"
+SERVICE_REPLAN = "replan"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_TARGET_CHARGE = "target_charge"
+ATTR_READY_BY = "ready_by"
 
 # SmartFlexDeviceState values in which Kraken can smart-charge the car right now
 # (at home, plugged in and controllable). Any other state means E.ON can't plan:
