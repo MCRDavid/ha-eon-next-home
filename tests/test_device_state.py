@@ -4,6 +4,7 @@ E.ON's app shows a car as "unplugged" when Kraken's SmartFlexDeviceState says it
 can't smart-charge it. These pin down the two entities built from that state and the
 fallback that keeps the integration working if E.ON's schema lacks the fields.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -25,7 +26,12 @@ def _data(state=None, suspended=None, device_type="ELECTRIC_VEHICLES", extra=())
     return {
         "devices": [
             *extra,
-            {"id": "ev1", "deviceType": device_type, "name": "Tesla Model 3", "status": status},
+            {
+                "id": "ev1",
+                "deviceType": device_type,
+                "name": "Tesla Model 3",
+                "status": status,
+            },
         ]
     }
 
@@ -33,7 +39,9 @@ def _data(state=None, suspended=None, device_type="ELECTRIC_VEHICLES", extra=())
 # ── Entities ────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("state", ["SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"])
+@pytest.mark.parametrize(
+    "state", ["SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"]
+)
 def test_ready_when_kraken_can_smart_charge(state) -> None:
     assert _smart_control_ready(_data(state)) is True
 
@@ -57,13 +65,19 @@ def test_ready_ignores_case() -> None:
     assert _smart_control_ready(_data("smart_control_capable")) is True
 
 
-@pytest.mark.parametrize("data", [_data(), _data(""), {"devices": []}, {}, {"devices": None}])
+@pytest.mark.parametrize(
+    "data", [_data(), _data(""), {"devices": []}, {}, {"devices": None}]
+)
 def test_ready_is_unknown_without_a_state(data) -> None:
     assert _smart_control_ready(data) is None
 
 
 def test_ready_reads_the_ev_not_the_first_device() -> None:
-    charger = {"id": "cp1", "deviceType": "CHARGE_POINTS", "status": {"currentState": "LOST_CONNECTION"}}
+    charger = {
+        "id": "cp1",
+        "deviceType": "CHARGE_POINTS",
+        "status": {"currentState": "LOST_CONNECTION"},
+    }
     assert _smart_control_ready(_data("SMART_CONTROL_CAPABLE", extra=[charger])) is True
 
 
@@ -76,7 +90,10 @@ def test_ready_states_are_the_three_controllable_ones() -> None:
 
 
 def test_state_sensor_lowercases_the_kraken_state() -> None:
-    assert _device_state(_data("SMART_CONTROL_NOT_AVAILABLE")) == "smart_control_not_available"
+    assert (
+        _device_state(_data("SMART_CONTROL_NOT_AVAILABLE"))
+        == "smart_control_not_available"
+    )
 
 
 @pytest.mark.parametrize("data", [_data(), _data(""), {"devices": []}, {}])
@@ -85,7 +102,9 @@ def test_state_sensor_is_unknown_without_a_state(data) -> None:
 
 
 def test_state_sensor_reports_suspension() -> None:
-    assert _device_state_attrs(_data("SMART_CONTROL_OFF", suspended=True)) == {"suspended": True}
+    assert _device_state_attrs(_data("SMART_CONTROL_OFF", suspended=True)) == {
+        "suspended": True
+    }
     assert _device_state_attrs(_data("SMART_CONTROL_CAPABLE")) == {"suspended": None}
 
 

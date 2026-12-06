@@ -4,6 +4,7 @@ Everything the integration last read from E.ON Next, with credentials and
 anything that identifies the account or the person removed, so it can be
 attached to an issue.
 """
+
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -75,7 +76,9 @@ async def async_get_config_entry_diagnostics(
             ),
         },
         "consumption": _coordinator(data.consumption, secrets),
-        "charging_history": _coordinator(data.history, secrets) if data.history else None,
+        "charging_history": _coordinator(data.history, secrets)
+        if data.history
+        else None,
     }
 
 
