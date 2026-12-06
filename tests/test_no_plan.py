@@ -287,8 +287,15 @@ async def test_removing_cancels_a_pending_wake_up(hass: HomeAssistant, freezer) 
     freezer.move_to(NOW)
     sensor = _sensor(_data(), hass)
     sensor._track()
+    real = sensor._unsub_wake
+    assert real is not None
     cancelled = []
-    sensor._unsub_wake = lambda: cancelled.append(True)
+
+    def cancel() -> None:
+        cancelled.append(True)
+        real()  # really cancel it, or the test harness reports a lingering timer
+
+    sensor._unsub_wake = cancel
     await sensor.async_will_remove_from_hass()
     assert cancelled == [True]
     assert sensor._unsub_wake is None
