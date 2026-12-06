@@ -1,7 +1,7 @@
 """Tests for the meter reading sensors (latest billing read plus usage since)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +9,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from test_energy import ACCOUNT, FakeKraken, _setup
 
 from custom_components.eon_next_home.const import (
     DOMAIN,
@@ -20,9 +21,7 @@ from custom_components.eon_next_home.meter_reading import (
     parse_billing_read,
     parse_meters,
 )
-from test_energy import ACCOUNT, FakeKraken, _setup
 
-UTC = timezone.utc
 ELEC = "sensor.e_on_next_energy_electricity_meter_reading"
 GAS = "sensor.e_on_next_energy_gas_meter_reading"
 MPAN = "1200000000001"
