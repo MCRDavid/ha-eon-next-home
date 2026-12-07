@@ -499,6 +499,10 @@ class EonNextConsumptionCoordinator(
         self._import_lock = asyncio.Lock()
         # The latest whole day of readings per fuel, for the previous day sensors
         self.previous_day: dict[str, DayTotal] = {}
+        # Whether the last import failed, even if a rate limit was ridden out
+        # (which keeps last_update_success true): the Readings Stale sensors
+        # report it as last_import_succeeded
+        self.import_failed = False
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -524,6 +528,7 @@ class EonNextConsumptionCoordinator(
                 # import carries on from where it stopped rather than waiting
                 # a full day to try again
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+                self.import_failed = True
                 kept = self._ride_out(
                     err,
                     (RATE_LIMIT_ERROR,),
@@ -532,6 +537,7 @@ class EonNextConsumptionCoordinator(
                 # A fuel imported before the rate limit shows its new readings
                 return {**kept, **latest}
             self.update_interval = timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+            self.import_failed = False
             self._note_good_poll()
             if full:
                 data = {**self._entry.data, CONF_STATISTICS_VERSION: STATISTICS_VERSION}

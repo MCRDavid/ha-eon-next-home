@@ -305,6 +305,8 @@ async def test_readings_keep_their_data_through_a_rate_limit(hass) -> None:
     )
     assert readings.last_update_success
     assert readings.data == {"electricity": T0, "gas": T0}
+    # ...but the import still failed, for Readings Stale's last_import_succeeded
+    assert readings.import_failed
     # ...and tries again in an hour, as after any failed import
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
 
@@ -329,6 +331,7 @@ async def test_readings_go_back_to_daily_after_a_good_import(hass) -> None:
         readings, T0 + timedelta(days=1, hours=1), {"electricity": T0, "gas": T0}
     )
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+    assert readings.import_failed is False
     # The count starts again from that import
     await _readings_poll(
         readings, T0 + timedelta(days=3), {"electricity": RATE_LIMITED, "gas": T0}
@@ -355,3 +358,16 @@ async def test_readings_still_fail_on_other_errors(hass) -> None:
     )
     assert not readings.last_update_success
     assert readings.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+
+
+async def test_a_new_coordinator_has_not_failed_an_import(hass) -> None:
+    assert _readings(hass).import_failed is False
+
+
+async def test_a_failed_import_that_isnt_ridden_out_is_also_noted(hass) -> None:
+    readings = _readings(hass)
+    await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
+    await _readings_poll(
+        readings, T0 + timedelta(days=1), {"electricity": OFFLINE, "gas": T0}
+    )
+    assert readings.import_failed
