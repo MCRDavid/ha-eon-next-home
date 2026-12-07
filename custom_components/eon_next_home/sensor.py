@@ -16,15 +16,16 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .account import EonNextAccountCoordinator
 from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, DOMAIN
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .coordinator import EonNextEVCoordinator, _ev_device, _reading
 from .energy import (
     CURRENCY,
     DayTotal,
@@ -85,6 +86,15 @@ def _device_state_attrs(data: dict) -> dict[str, Any]:
     return {"suspended": (_ev_device(data).get("status") or {}).get("isSuspended")}
 
 
+def _ev_status(data: dict) -> dict:
+    return _ev_device(data).get("status") or {}
+
+
+def _reading_at(data: dict) -> str | None:
+    """When the car's charge was read: E.ON's figure can be hours old."""
+    return (_ev_status(data).get("stateOfCharge") or {}).get("timestamp")
+
+
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
     # ── Live status ──────────────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -109,6 +119,25 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:car-electric",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _ev_device(d).get("name"),
+    ),
+    # ── Car battery ───────────────────────────────────────────────────────────
+    EonNextEVSensorDescription(
+        key="battery_level",
+        name="Battery Level",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=lambda d: _reading(_ev_status(d).get("stateOfCharge")),
+        attrs_fn=lambda d: {"reading_at": _reading_at(d)},
+    ),
+    EonNextEVSensorDescription(
+        key="battery_level_read_at",
+        name="Battery Level Read At",
+        icon="mdi:battery-clock-outline",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: datetime.fromisoformat(_reading_at(d)),
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -198,6 +227,11 @@ async def async_setup_entry(
             EonNextDataUpToSensor(data.consumption, fuel),
             EonNextPreviousDayConsumptionSensor(data.consumption, fuel),
             EonNextPreviousDayCostSensor(data.consumption, fuel),
+        ]
+    if data.account is not None:
+        entities += [
+            EonNextAccountSensor(data.account, data.tariffs.device_info, description)
+            for description in ACCOUNT_SENSOR_DESCRIPTIONS
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.off_peak_rate is not None:
@@ -604,6 +638,83 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+# ── Account ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, kw_only=True)
+class EonNextAccountSensorDescription(SensorEntityDescription):
+    """An account figure in pounds, read from the account coordinator's data."""
+
+    device_class: SensorDeviceClass | None = SensorDeviceClass.MONETARY
+    native_unit_of_measurement: str | None = CURRENCY
+    suggested_display_precision: int | None = 2
+    attr_keys: tuple[str, ...] = ()
+
+
+ACCOUNT_SENSOR_DESCRIPTIONS: tuple[EonNextAccountSensorDescription, ...] = (
+    EonNextAccountSensorDescription(
+        key="balance",
+        name="Account Balance",
+        icon="mdi:scale-balance",
+    ),
+    EonNextAccountSensorDescription(
+        key="projected_balance",
+        name="Projected Balance",
+        icon="mdi:chart-line",
+    ),
+    EonNextAccountSensorDescription(
+        key="payment",
+        name="Direct Debit",
+        icon="mdi:bank-transfer-out",
+        attr_keys=(
+            "payment_frequency",
+            "payment_every",
+            "payment_day",
+            "variable_payment",
+            "payment_holiday",
+            "suggested_payment",
+        ),
+    ),
+)
+
+
+class EonNextAccountSensor(CoordinatorEntity[EonNextAccountCoordinator], SensorEntity):
+    """A balance or payment figure from the account, in pounds.
+
+    Balances are positive in credit and negative in debit, as E.ON reports them.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    entity_description: EonNextAccountSensorDescription
+
+    def __init__(
+        self,
+        coordinator: EonNextAccountCoordinator,
+        device_info: Any,
+        description: EonNextAccountSensorDescription,
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.account_number}_{description.key}"
+        self._attr_device_info = device_info
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the figure in pounds."""
+        return (self.coordinator.data or {}).get(self.entity_description.key)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The payment schedule's details, for the direct debit."""
+        keys = self.entity_description.attr_keys
+        if not keys:
+            return None
+        data = self.coordinator.data or {}
+        return {key: data.get(key) for key in keys}
 
 
 class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):

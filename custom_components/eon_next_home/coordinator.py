@@ -1038,6 +1038,14 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
+def _reading(value: Any) -> float | None:
+    """A Kraken DecimalReading's value ("65.00") as a number."""
+    try:
+        return float((value or {}).get("value"))
+    except (TypeError, ValueError):
+        return None
+
+
 def _schedules_of(ev: dict[str, Any]) -> list[dict[str, Any]]:
     """A device's charging schedules, or []."""
     return ((ev or {}).get("preferences") or {}).get("schedules") or []

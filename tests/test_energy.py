@@ -124,6 +124,38 @@ def _half_hours(
     return rows
 
 
+# The account's balance and payments (account.py), in pence as Kraken gives them
+ACCOUNT_BALANCE = {
+    "account": {
+        "balanceDetails": {"amountAsMinorUnits": 12345},
+        "projectedBalance": -2500,
+        "shouldReviewPayments": False,
+        "canRenewTariff": True,
+        "paymentAdequacy": {
+            "suggestedDirectDebitAmount": 15000,
+            "targetBalance": 0,
+            "reviewedAt": "2026-11-20T09:00:00+00:00",
+        },
+        "paymentSchedules": {
+            "edges": [
+                {
+                    "node": {
+                        "scheduleType": "DIRECT_DEBIT",
+                        "reason": "GENERAL_ACCOUNT_PAYMENT",
+                        "paymentAmount": 14000,
+                        "paymentFrequency": "Monthly",
+                        "paymentFrequencyMultiplier": 1,
+                        "paymentDay": 15,
+                        "isVariablePaymentAmount": False,
+                        "isPaymentHoliday": False,
+                    }
+                }
+            ]
+        },
+    }
+}
+
+
 class FakeKraken:
     """Answers the integration's queries from canned data, paging like Kraken."""
 
@@ -139,6 +171,8 @@ class FakeKraken:
             return EV_DATA
         if "GetTariffs" in query:
             return TARIFFS
+        if "GetAccountBalance" in query:
+            return ACCOUNT_BALANCE
         if "GetMeasurements" in query:
             self.measurement_calls += 1
             fuel = (

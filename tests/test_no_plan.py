@@ -480,7 +480,10 @@ async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
         async_add_listener=lambda *a, **k: lambda: None,
     )
     hass.data.setdefault(DOMAIN, {})["E1"] = SimpleNamespace(
-        ev=ev, tariffs=SimpleNamespace(data={}), consumption=SimpleNamespace(fuels=[])
+        ev=ev,
+        tariffs=SimpleNamespace(data={}),
+        consumption=SimpleNamespace(fuels=[]),
+        account=None,
     )
     added = []
     await bs.async_setup_entry(hass, SimpleNamespace(entry_id="E1"), added.extend)

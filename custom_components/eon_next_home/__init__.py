@@ -22,6 +22,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from .account import EonNextAccountCoordinator
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_READY_BY,
@@ -230,6 +231,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, consumption.async_refresh(), f"{DOMAIN}_consumption_import"
     )
 
+    # The balance and payments are extra information too: like the history
+    # below, they're unknown until the first answer rather than holding up setup
+    account = EonNextAccountCoordinator(hass, coordinator)
+    entry.async_create_background_task(
+        hass, account.async_refresh(), f"{DOMAIN}_account"
+    )
+
     # Accounts without an EV (energy-only customers) have no history to fetch
     history = None
     if not coordinator.has_ev:
@@ -257,7 +265,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
-        ev=coordinator, tariffs=tariffs, consumption=consumption, history=history
+        ev=coordinator,
+        tariffs=tariffs,
+        consumption=consumption,
+        history=history,
+        account=account,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
