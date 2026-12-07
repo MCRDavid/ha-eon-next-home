@@ -207,6 +207,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         self._scan_interval = timedelta(minutes=scan_minutes)
         self._last_seen: tuple[Any, ...] | None = None
         self._busy_until: datetime | None = None
+        # plan_changed: the plan last announced (or first seen) for this car, and
+        # whether a poll has just found it emptied (announced only if the next
+        # poll agrees, as E.ON clears the old slots before adding new ones)
+        self._announced_plan: list[dict[str, Any]] | None = None
+        self._plan_emptied = False
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -386,53 +391,71 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         await self.async_request_refresh()
         return result
 
-    async def async_planned_dispatches(self) -> list[dict[str, Any]]:
-        """E.ON's planned slots for the car as it holds them now (empty with no car)."""
-        if not self.device_id:
+    async def async_planned_dispatches(
+        self, device_id: str | None
+    ) -> list[dict[str, Any]]:
+        """E.ON's planned slots for this car as it holds them now (empty with no car)."""
+        if not device_id:
             return []
-        data = await self.async_graphql_query(
-            QUERY_DISPATCHES, {"deviceId": self.device_id}
-        )
+        data = await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": device_id})
         return data.get("flexPlannedDispatches") or []
 
     async def async_wait_for_new_plan(
-        self, before: list[dict[str, Any]]
+        self, before: list[dict[str, Any]] | None, device_id: str | None
     ) -> dict[str, Any]:
-        """Wait until E.ON's plan differs from `before`, up to PLAN_WAIT_MINUTES.
+        """Wait until E.ON's plan for `device_id` differs from `before`.
 
-        Checked every PLAN_CHECK_SECONDS; a new plan counts once two checks in a
-        row agree on it. Returns the plan (see describe_plan) with changed:
-        True, or the plan as it stands with changed: False if E.ON didn't
-        change it in time - it may have kept the same slots. A check that fails
-        is skipped; if every one fails, that's an error.
+        Checked every PLAN_CHECK_SECONDS for up to PLAN_WAIT_MINUTES; a new plan
+        counts once two checks in a row agree on it. Slots that have finished
+        are left out of every comparison, as E.ON drops them from its plan as
+        they end. Returns the plan (see describe_plan) with changed: True, or
+        the plan as it stands with changed: False if E.ON didn't change it in
+        time - it may have kept the same slots. With no `before` (it couldn't
+        be read), changed is None and the plan is the first one two checks
+        agree on. A check that fails is skipped; if every one fails, that's an
+        error. So is E.ON switching to another car while waiting: its plan
+        can't be compared with this one's.
         """
         plan: list[dict[str, Any]] | None = None
-        settling = (
-            None  # pragma: no mutate: compared with tuples, so any non-tuple will do
-        )
+        settling: list[dict[str, Any]] | None = None
         failed: UpdateFailed | None = (
             None  # pragma: no mutate: always set before it is read
         )
         for _ in range(PLAN_CHECKS):
             await asyncio.sleep(PLAN_CHECK_SECONDS)
             # The preferences are already set: one failed look shouldn't lose that
+            looked: list[dict[str, Any]] | None = None
             try:
-                plan = await self.async_planned_dispatches()
+                looked = await self.async_planned_dispatches(device_id)
             except UpdateFailed as err:
                 _LOGGER.debug("Couldn't check E.ON Next's plan, trying again: %s", err)
                 failed = err
+            # Polls carry on meanwhile and follow E.ON to the car it's linked to
+            if self.device_id != device_id:
+                raise HomeAssistantError(
+                    "The charging preferences were set, but E.ON Next switched "
+                    "to another car while waiting for its plan"
+                )
+            if looked is None:
                 continue
-            key = _plan_key(plan)
+            plan = looked
+            now = dt_util.utcnow()
+            key = _live_key(plan, now)
             # Changed, and the same on the next look: E.ON has finished re-planning
             # rather than been caught part-way (between clearing and adding slots)
-            if key == settling:
+            if settling is not None and key == _live_key(settling, now):
                 break
-            settling = key if key != _plan_key(before) else None
+            new = before is None or key != _live_key(before, now)
+            settling = plan if new else None
         if plan is None:
             raise HomeAssistantError(
                 f"The charging preferences were set, but E.ON Next's plan couldn't be read: {failed}"
             )
-        return {"changed": _plan_key(plan) != _plan_key(before), **describe_plan(plan)}
+        now = dt_util.utcnow()
+        changed = (
+            None if before is None else _live_key(plan, now) != _live_key(before, now)
+        )
+        return {"changed": changed, **describe_plan(plan)}
 
     def _start_busy(self) -> None:
         """Adaptive polling: poll every MIN_SCAN_INTERVAL minutes for a while now.
@@ -455,23 +478,35 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
         Nothing on the first poll (nothing to compare with) or when the car
         changes. Slots are compared by start, end and type, not kWh, which E.ON
-        recalculates as the car's charge updates.
+        recalculates as the car's charge updates, and slots that have finished
+        are left out: E.ON drops them from its plan as they end. A plan that
+        is suddenly empty is only announced if the next poll finds it empty
+        too, as E.ON clears the old slots before adding the new ones.
         """
         old_ev, new_ev = _ev_device(old), _ev_device(new)
-        if not old or old_ev.get("id") != new_ev.get("id"):
-            return
-        before = old.get("flexPlannedDispatches") or []
         after = new.get("flexPlannedDispatches") or []
-        if _plan_key(before) == _plan_key(after):
+        before = self._announced_plan
+        if before is None or not old or old_ev.get("id") != new_ev.get("id"):
+            self._announced_plan, self._plan_emptied = after, False
             return
-        was, now = describe_plan(before), describe_plan(after)
+        now = dt_util.utcnow()
+        live = _live(after, now)
+        if _live_key(before, now) == _plan_key(live):
+            # Same slots (perhaps new kWh): keep the latest for previous_*
+            self._announced_plan, self._plan_emptied = after, False
+            return
+        if not live and not self._plan_emptied:
+            self._plan_emptied = True
+            return
+        self._announced_plan, self._plan_emptied = after, False
+        was, now_plan = describe_plan(before), describe_plan(after)
         self.hass.bus.async_fire(
             EVENT_PLAN_CHANGED,
             {
                 "config_entry_id": self._entry.entry_id,
                 "device_id": new_ev.get("id"),
                 "vehicle": new_ev.get("name"),
-                **now,
+                **now_plan,
                 "previous_start": was["start"],
                 "previous_end": was["end"],
                 "previous_energy_kwh": was["energy_kwh"],
@@ -1043,6 +1078,30 @@ def _soc(value: Any) -> int | None:
 def _plan_key(dispatches: list[dict[str, Any]]) -> tuple[tuple[Any, Any, Any], ...]:
     """What makes a plan different: each slot's start, end and type."""
     return tuple((d.get("start"), d.get("end"), d.get("type")) for d in dispatches)
+
+
+def _live(dispatches: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """The slots that haven't finished by `now`.
+
+    E.ON drops a slot from its plan once it ends, which isn't a new plan. A
+    slot whose end can't be read is kept: there's no telling it has finished.
+    """
+    live = []
+    for dispatch in dispatches:
+        end = dt_util.parse_datetime(
+            dispatch.get("end")
+            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        )
+        if end is None or end.tzinfo is None or end > now:
+            live.append(dispatch)
+    return live
+
+
+def _live_key(
+    dispatches: list[dict[str, Any]], now: datetime
+) -> tuple[tuple[Any, Any, Any], ...]:
+    """The plan's key (see _plan_key) leaving out slots finished by `now`."""
+    return _plan_key(_live(dispatches, now))
 
 
 def describe_plan(dispatches: list[dict[str, Any]]) -> dict[str, Any]:

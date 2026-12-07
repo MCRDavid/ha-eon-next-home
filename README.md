@@ -118,7 +118,7 @@ data:
   ready_by: "04:00"
 ```
 
-Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan: it checks E.ON's planned slots every 30 seconds, for up to 10 minutes, until they change and two checks in a row agree. The response then has a `plan` with `changed`, `start` (first slot), `end` (last slot), `energy_kwh` and the `slots`. `changed` is false if E.ON kept the same slots, or didn't re-plan in time. For example, to say when the car will charge:
+Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan: it checks E.ON's planned slots every 30 seconds, for up to 10 minutes, until they change and two checks in a row agree. The response then has a `plan` with `changed`, `start` (first slot), `end` (last slot), `energy_kwh` and the `slots`. `changed` is false if E.ON kept the same slots, or didn't re-plan in time; a slot finishing during the wait doesn't count as a change. If E.ON's plan couldn't be read before the change (a timeout or rate limit), the change is still made and `changed` is null: the `plan` is the first one two checks agree on. If E.ON switches to another car during the wait, the action stops with an error, as the new car's plan can't be compared. For example, to say when the car will charge:
 
 ```yaml
 - action: eon_next_home.set_charge_preferences
@@ -136,7 +136,7 @@ Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan
 
 ### 📣 Events
 
-`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. As with the event below, nothing fires on the first poll or when E.ON switches to another car.
+`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges, and nor does a slot finishing, as E.ON drops each slot from the plan once it's over. A plan that is suddenly emptied is only announced once the next poll finds it empty too, as E.ON clears the old slots before adding new ones; so a cleared plan is announced a poll later than other changes. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. As with the event below, nothing fires on the first poll or when E.ON switches to another car.
 
 `eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
 

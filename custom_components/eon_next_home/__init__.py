@@ -20,6 +20,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
@@ -130,13 +131,25 @@ async def _with_plan(
 
     The plan is read before the write so a change E.ON makes straight away
     still counts. The wait happens after the write has released its lock, so
-    the entities can be changed meanwhile.
+    the entities can be changed meanwhile. If the plan can't be read before
+    the write, the write is still made and the plan returned without a
+    comparison.
     """
     if not call.data[ATTR_WAIT_FOR_PLAN]:
         return await write()
-    before = await coordinator.async_planned_dispatches()
+    # The car the plan is for: if E.ON switches car while waiting, the new
+    # car's plan can't be compared with this one's
+    device_id = coordinator.device_id
+    before: list[dict[str, Any]] | None
+    try:
+        before = await coordinator.async_planned_dispatches(device_id)
+    except UpdateFailed as err:
+        # Still make the write, as without wait_for_plan: the plan just can't
+        # be compared with what came before (changed is None)
+        _LOGGER.debug("Couldn't read E.ON Next's plan before the change: %s", err)
+        before = None
     result = await write()
-    plan = await coordinator.async_wait_for_new_plan(before)
+    plan = await coordinator.async_wait_for_new_plan(before, device_id)
     await coordinator.async_request_refresh()
     return {**result, "plan": plan}
 

@@ -37,20 +37,20 @@ from custom_components.eon_next_home.coordinator import describe_plan
 
 SLEEP = "custom_components.eon_next_home.coordinator.asyncio.sleep"
 EARLY = {
-    "start": "2026-12-07T01:30:00+00:00",
-    "end": "2026-12-07T03:00:00+00:00",
+    "start": "2099-12-07T01:30:00+00:00",
+    "end": "2099-12-07T03:00:00+00:00",
     "type": "SMART",
     "energyAddedKwh": "-10.5",
 }
 LATE = {
-    "start": "2026-12-07T04:00:00+00:00",
-    "end": "2026-12-07T05:30:00+00:00",
+    "start": "2099-12-07T04:00:00+00:00",
+    "end": "2099-12-07T05:30:00+00:00",
     "type": "SMART",
     "energyAddedKwh": "-4.25",
 }
 BOOST = {
-    "start": "2026-12-06T18:00:00+00:00",
-    "end": "2026-12-06T18:30:00+00:00",
+    "start": "2099-12-06T18:00:00+00:00",
+    "end": "2099-12-06T18:30:00+00:00",
     "type": "BOOST",
     "energyAddedKwh": -3,
 }
@@ -66,8 +66,8 @@ def _plan(**described):
 
 def test_describe_plan() -> None:
     assert describe_plan([BOOST, EARLY, LATE]) == {
-        "start": "2026-12-06T18:00:00+00:00",
-        "end": "2026-12-07T05:30:00+00:00",
+        "start": "2099-12-06T18:00:00+00:00",
+        "end": "2099-12-07T05:30:00+00:00",
         "energy_kwh": 17.75,
         "slots": [
             {
@@ -161,22 +161,118 @@ async def test_a_new_plan_is_announced(hass, make_coord) -> None:
     ]
 
 
-async def test_a_cleared_plan_is_announced(hass, make_coord) -> None:
+async def test_a_cleared_plan_is_announced_once_the_next_poll_agrees(
+    hass, make_coord
+) -> None:
+    # E.ON clears the old slots before adding new ones, so one empty poll could
+    # be E.ON part-way through re-planning
     coord = make_coord()
     events = async_capture_events(hass, EVENT_PLAN_CHANGED)
     await _poll(hass, coord, _snapshot([EARLY]))
+    await _poll(hass, coord, _snapshot([]))
+    assert events == []
     await _poll(hass, coord, _snapshot([]))
     assert len(events) == 1
     assert events[0].data["start"] is None
     assert events[0].data["slots"] == []
     assert events[0].data["previous_start"] == EARLY["start"]
+    # ...and only once
+    await _poll(hass, coord, _snapshot([]))
+    assert len(events) == 1
+
+
+async def test_a_plan_caught_part_way_announces_only_the_new_plan(
+    hass, make_coord
+) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([EARLY]))
+    await _poll(hass, coord, _snapshot([]))
+    await _poll(hass, coord, _snapshot([LATE]))
+    assert len(events) == 1
+    # Compared with the plan before it was cleared
+    assert events[0].data["start"] == LATE["start"]
+    assert events[0].data["previous_start"] == EARLY["start"]
+
+
+async def test_a_plan_cleared_after_a_new_one_also_waits_for_the_next_poll(
+    hass, make_coord
+) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([EARLY]))
+    await _poll(hass, coord, _snapshot([LATE]))
+    assert len(events) == 1
+    await _poll(hass, coord, _snapshot([]))
+    assert len(events) == 1
+    await _poll(hass, coord, _snapshot([]))
+    assert len(events) == 2
+
+
+async def test_a_plan_cleared_and_put_back_is_not_a_change(hass, make_coord) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([EARLY]))
+    await _poll(hass, coord, _snapshot([]))
+    await _poll(hass, coord, _snapshot([EARLY]))
+    assert events == []
+    # The emptied plan was forgotten: a later empty poll waits for the next again
+    await _poll(hass, coord, _snapshot([]))
+    assert events == []
+
+
+def _ended(minutes_ago=5):
+    """A slot that finished `minutes_ago` minutes before now."""
+    end = dt_util.utcnow() - timedelta(minutes=minutes_ago)
+    return {
+        "start": (end - timedelta(hours=1)).isoformat(),
+        "end": end.isoformat(),
+        "type": "SMART",
+        "energyAddedKwh": "-7",
+    }
+
+
+async def test_a_slot_finishing_is_not_a_new_plan(hass, make_coord) -> None:
+    # E.ON drops each slot from its plan once it's over
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    finished = _ended()
+    await _poll(hass, coord, _snapshot([finished, LATE]))
+    await _poll(hass, coord, _snapshot([LATE]))
+    assert events == []
+
+
+async def test_the_last_slot_finishing_is_not_a_cleared_plan(hass, make_coord) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([_ended()]))
+    await _poll(hass, coord, _snapshot([]))
+    await _poll(hass, coord, _snapshot([]))
+    assert events == []
+
+
+async def test_a_new_slot_after_one_finishes_is_a_new_plan(hass, make_coord) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([_ended(), EARLY]))
+    await _poll(hass, coord, _snapshot([EARLY, LATE]))
+    assert len(events) == 1
+
+
+async def test_previous_energy_is_the_latest_seen(hass, make_coord) -> None:
+    coord = make_coord()
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    await _poll(hass, coord, _snapshot([EARLY]))
+    await _poll(hass, coord, _snapshot([{**EARLY, "energyAddedKwh": "-9.0"}]))
+    await _poll(hass, coord, _snapshot([LATE]))
+    assert events[0].data["previous_energy_kwh"] == 9.0
 
 
 @pytest.mark.parametrize(
     "changed",
     [
-        {"start": "2026-12-07T01:00:00+00:00"},
-        {"end": "2026-12-07T03:30:00+00:00"},
+        {"start": "2099-12-07T01:00:00+00:00"},
+        {"end": "2099-12-07T03:30:00+00:00"},
         {"type": "BOOST"},
     ],
 )
@@ -217,10 +313,11 @@ async def test_another_car_is_not_a_new_plan(hass, make_coord) -> None:
 
 async def test_planned_dispatches_are_read_from_eon_now(make_coord) -> None:
     coord = make_coord()
-    coord.device_id = "DEV1"
+    coord.device_id = "DEV2"
     query = AsyncMock(return_value={"flexPlannedDispatches": [EARLY]})
     with patch.object(coord, "async_graphql_query", query):
-        assert await coord.async_planned_dispatches() == [EARLY]
+        assert await coord.async_planned_dispatches("DEV1") == [EARLY]
+    # For the car asked about, not necessarily the one linked now
     query.assert_awaited_once_with(QUERY_DISPATCHES, {"deviceId": "DEV1"})
 
 
@@ -232,14 +329,13 @@ async def test_no_plan_reads_as_empty(make_coord) -> None:
         "async_graphql_query",
         AsyncMock(return_value={"flexPlannedDispatches": None}),
     ):
-        assert await coord.async_planned_dispatches() == []
+        assert await coord.async_planned_dispatches("DEV1") == []
 
 
 async def test_no_car_means_no_plan_and_no_query(make_coord) -> None:
     coord = make_coord()
-    coord.device_id = None
     with patch.object(coord, "async_graphql_query", AsyncMock()) as query:
-        assert await coord.async_planned_dispatches() == []
+        assert await coord.async_planned_dispatches(None) == []
     query.assert_not_awaited()
 
 
@@ -248,12 +344,14 @@ async def test_no_car_means_no_plan_and_no_query(make_coord) -> None:
 
 async def _wait(coord, before, plans):
     """Wait for a new plan, E.ON answering with each of `plans` in turn."""
+    coord.device_id = "DEV1"
     reads = AsyncMock(side_effect=plans)
     with (
         patch.object(coord, "async_planned_dispatches", reads),
         patch(SLEEP, AsyncMock()) as sleep,
     ):
-        result = await coord.async_wait_for_new_plan(before)
+        result = await coord.async_wait_for_new_plan(before, "DEV1")
+    assert all(c == call("DEV1") for c in reads.await_args_list)
     return result, reads.await_count, sleep
 
 
@@ -345,6 +443,67 @@ async def test_a_first_plan_from_nothing(make_coord) -> None:
     assert result == {"changed": True, **describe_plan([EARLY])}
 
 
+async def test_a_slot_finishing_during_the_wait_is_not_a_new_plan(make_coord) -> None:
+    finished = _ended()
+    result, reads, _ = await _wait(
+        make_coord(), [finished, LATE], [[LATE]] * PLAN_CHECKS
+    )
+    assert result == {"changed": False, **describe_plan([LATE])}
+    assert reads == PLAN_CHECKS
+
+
+async def test_a_new_plan_after_a_slot_finishes_still_counts(make_coord) -> None:
+    result, _, _ = await _wait(make_coord(), [_ended(), EARLY], [[LATE], [LATE]])
+    assert result == {"changed": True, **describe_plan([LATE])}
+
+
+async def test_without_the_plan_before_the_first_settled_plan_is_returned(
+    make_coord,
+) -> None:
+    # The plan couldn't be read before the write: nothing to compare with
+    result, reads, _ = await _wait(make_coord(), None, [[], [LATE], [LATE], [EARLY]])
+    assert result == {"changed": None, **describe_plan([LATE])}
+    assert reads == 3
+
+
+async def test_without_the_plan_before_an_unchanged_plan_is_returned(
+    make_coord,
+) -> None:
+    result, reads, _ = await _wait(make_coord(), None, [[EARLY], [EARLY]])
+    assert result == {"changed": None, **describe_plan([EARLY])}
+    assert reads == 2
+
+
+@pytest.mark.parametrize("new_car", ["DEV2", None])
+@pytest.mark.parametrize("look", [[LATE], UpdateFailed("Timed out")])
+async def test_another_car_while_waiting_is_an_error(make_coord, new_car, look) -> None:
+    coord = make_coord()
+    coord.device_id = "DEV1"
+    looks = iter([[EARLY], look])
+
+    async def read(device_id):
+        answer = next(looks)
+        if answer is look:
+            # A poll during this check followed E.ON to another car (or to none)
+            coord.device_id = new_car
+            if isinstance(look, Exception):
+                raise look
+        return answer
+
+    reads = AsyncMock(side_effect=read)
+    with (
+        patch.object(coord, "async_planned_dispatches", reads),
+        patch(SLEEP, AsyncMock()),
+    ):
+        with pytest.raises(
+            HomeAssistantError,
+            match=r"^The charging preferences were set, but E\.ON Next switched to another car while waiting for its plan$",
+        ):
+            await coord.async_wait_for_new_plan([EARLY], "DEV1")
+    # It still asked about the car the preferences were set for
+    assert reads.await_args_list == [call("DEV1"), call("DEV1")]
+
+
 # ── Quick polling after a write ────────────────────────────────────────────────
 
 
@@ -400,6 +559,7 @@ NEW = {"changed": True, **describe_plan([LATE])}
 async def actions(hass):
     assert await integration.async_setup(hass, {})
     coordinator = SimpleNamespace(
+        device_id="DEV1",
         async_set_charge_preferences=AsyncMock(return_value=HELD),
         async_replan=AsyncMock(return_value=HELD),
         async_request_refresh=AsyncMock(),
@@ -447,7 +607,8 @@ async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> No
         "async_wait_for_new_plan",
         "async_request_refresh",
     ]
-    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY])
+    coordinator.async_planned_dispatches.assert_awaited_once_with("DEV1")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY], "DEV1")
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
         target_soc=80, ready_by=None
     )
@@ -469,7 +630,7 @@ async def test_replan_can_wait_for_the_plan(hass, actions) -> None:
         "async_wait_for_new_plan",
         "async_request_refresh",
     ]
-    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY])
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY], "DEV1")
 
 
 @pytest.mark.parametrize("data", [{}, {"wait_for_plan": False}])
@@ -520,3 +681,77 @@ async def test_a_failed_write_does_not_wait(hass, actions) -> None:
             DOMAIN, SERVICE_REPLAN, {"wait_for_plan": True}, blocking=True
         )
     coordinator.async_wait_for_new_plan.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "service, extra",
+    [(SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "07:00"}), (SERVICE_REPLAN, {})],
+)
+async def test_the_write_is_made_when_the_plan_before_cant_be_read(
+    hass, actions, service, extra, caplog
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="custom_components.eon_next_home")
+    coordinator, _ = actions
+    coordinator.async_planned_dispatches.side_effect = UpdateFailed("Too many requests")
+    unknown = {"changed": None, **describe_plan([LATE])}
+    coordinator.async_wait_for_new_plan.side_effect = None
+    coordinator.async_wait_for_new_plan.return_value = unknown
+    response = await hass.services.async_call(
+        DOMAIN,
+        service,
+        {**extra, "wait_for_plan": True},
+        blocking=True,
+        return_response=True,
+    )
+    # As it would be without wait_for_plan, with the plan uncompared
+    assert response == {**HELD, "plan": unknown}
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(None, "DEV1")
+    assert "Couldn't read E.ON Next's plan before the change: Too many requests" in (
+        caplog.messages
+    )
+
+
+@pytest.mark.parametrize(
+    "error", [ConfigEntryAuthFailed("expired"), HomeAssistantError("other")]
+)
+async def test_only_a_failed_read_is_ridden_out_before_the_write(
+    hass, actions, error
+) -> None:
+    coordinator, _ = actions
+    coordinator.async_planned_dispatches.side_effect = error
+    with pytest.raises(type(error)):
+        await hass.services.async_call(
+            DOMAIN, SERVICE_REPLAN, {"wait_for_plan": True}, blocking=True
+        )
+    coordinator.async_replan.assert_not_awaited()
+
+
+# ── Which slots are still to come ──────────────────────────────────────────────
+
+NOW = datetime(2026, 12, 7, 12, 0, tzinfo=dt_util.UTC)
+
+
+@pytest.mark.parametrize(
+    "end, live",
+    [
+        ("2026-12-07T11:59:59+00:00", False),
+        # A slot ending now has finished
+        ("2026-12-07T12:00:00+00:00", False),
+        ("2026-12-07T13:00:00+01:00", False),
+        ("2026-12-07T12:00:01+00:00", True),
+        ("2026-12-07T13:00:01+01:00", True),
+        # Can't tell it has finished: kept
+        (None, True),
+        ("", True),
+        ("soon", True),
+        ("2026-12-07T11:00:00", True),
+    ],
+)
+def test_live_slots(end, live) -> None:
+    from custom_components.eon_next_home.coordinator import _live, _live_key
+
+    slot = {"start": "2026-12-07T10:00:00+00:00", "end": end, "type": "SMART"}
+    assert _live([slot, LATE], NOW) == ([slot, LATE] if live else [LATE])
+    assert _live_key([slot], NOW) == (
+        (("2026-12-07T10:00:00+00:00", end, "SMART"),) if live else ()
+    )
