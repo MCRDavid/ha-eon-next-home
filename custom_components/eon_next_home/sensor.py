@@ -96,10 +96,6 @@ def _battery_level_attrs(data: dict) -> dict[str, Any]:
     }
 
 
-def _charge_limit(data: dict) -> int | None:
-    return (_ev_status(data).get("stateOfChargeLimit") or {}).get("upperSocLimit")
-
-
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
     # ── Live status ──────────────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -135,14 +131,6 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         suggested_display_precision=0,
         value_fn=lambda d: _reading(_ev_status(d).get("stateOfCharge")),
         attrs_fn=_battery_level_attrs,
-    ),
-    EonNextEVSensorDescription(
-        # The car's own limit, which E.ON can't charge past (not Target Charge)
-        key="car_charge_limit",
-        name="Car Charge Limit",
-        icon="mdi:battery-lock",
-        native_unit_of_measurement=PERCENTAGE,
-        value_fn=_charge_limit,
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(
