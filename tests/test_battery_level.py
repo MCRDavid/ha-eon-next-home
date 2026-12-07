@@ -1,12 +1,14 @@
-"""Tests for the Battery Level sensor."""
+"""Tests for the Battery Level and Battery Level Read At sensors."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 
 from custom_components.eon_next_home import sensor as s
 from custom_components.eon_next_home.const import DOMAIN, QUERY_EV_DATA
@@ -22,9 +24,9 @@ def _data(status):
 FULL = _data({"stateOfCharge": {"value": "65.00", "timestamp": READ_AT}})
 
 
-def _sensor(data):
+def _sensor(data, key="battery_level"):
     coordinator = SimpleNamespace(data=data, account_number="A-1", device_info=DEVICE)
-    description = next(d for d in s.SENSOR_DESCRIPTIONS if d.key == "battery_level")
+    description = next(d for d in s.SENSOR_DESCRIPTIONS if d.key == key)
     return s.EonNextEVSensor(coordinator, description)
 
 
@@ -37,6 +39,21 @@ def test_battery_level() -> None:
     assert sensor.native_unit_of_measurement == "%"
     assert sensor.native_value == 65.0
     assert sensor.extra_state_attributes == {"reading_at": READ_AT}
+
+
+def test_battery_level_read_at() -> None:
+    sensor = _sensor(FULL, "battery_level_read_at")
+    assert sensor.unique_id == "A-1_battery_level_read_at"
+    assert sensor.name == "Battery Level Read At"
+    assert sensor.device_class is SensorDeviceClass.TIMESTAMP
+    assert sensor.entity_category is EntityCategory.DIAGNOSTIC
+    assert sensor.native_value == datetime(2026, 12, 4, 21, 50, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("timestamp", [None, "", "not a time"])
+def test_read_at_is_unknown_without_a_usable_timestamp(timestamp) -> None:
+    data = _data({"stateOfCharge": {"value": "65.00", "timestamp": timestamp}})
+    assert _sensor(data, "battery_level_read_at").native_value is None
 
 
 @pytest.mark.parametrize(
@@ -74,6 +91,7 @@ async def test_setup_creates_it(hass: HomeAssistant) -> None:
     await s.async_setup_entry(hass, SimpleNamespace(entry_id="E1"), added.extend)
     ids = [e.unique_id for e in added]
     assert ids.count("A-1_battery_level") == 1
+    assert ids.count("A-1_battery_level_read_at") == 1
 
 
 def test_the_ev_query_already_asks_for_it() -> None:

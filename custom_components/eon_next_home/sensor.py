@@ -89,11 +89,9 @@ def _ev_status(data: dict) -> dict:
     return _ev_device(data).get("status") or {}
 
 
-def _battery_level_attrs(data: dict) -> dict[str, Any]:
+def _reading_at(data: dict) -> str | None:
     """When the car's charge was read: E.ON's figure can be hours old."""
-    return {
-        "reading_at": (_ev_status(data).get("stateOfCharge") or {}).get("timestamp")
-    }
+    return (_ev_status(data).get("stateOfCharge") or {}).get("timestamp")
 
 
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
@@ -130,7 +128,15 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
         value_fn=lambda d: _reading(_ev_status(d).get("stateOfCharge")),
-        attrs_fn=_battery_level_attrs,
+        attrs_fn=lambda d: {"reading_at": _reading_at(d)},
+    ),
+    EonNextEVSensorDescription(
+        key="battery_level_read_at",
+        name="Battery Level Read At",
+        icon="mdi:battery-clock-outline",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: datetime.fromisoformat(_reading_at(d)),
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(
