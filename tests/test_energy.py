@@ -526,6 +526,25 @@ async def test_readings_stale_sensor(
         assert state.state == "off"
         assert state.attributes["last_import_succeeded"] is False
 
+        # A rate limit is ridden out (the coordinator still counts as updated),
+        # but the import did fail, and the attribute says so
+        await data.consumption.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(elec).attributes["last_import_succeeded"] is True
+        with patch.object(
+            type(data.consumption),
+            "_async_import_fuel",
+            side_effect=UpdateFailed(
+                "GraphQL errors: Too many requests. (Please try again later.)"
+            ),
+        ):
+            await data.consumption.async_refresh()
+            await hass.async_block_till_done()
+        assert data.consumption.last_update_success
+        state = hass.states.get(elec)
+        assert state.state == "off"
+        assert state.attributes["last_import_succeeded"] is False
+
         # One second before 96 hours: still off. At 96 hours the timer turns it on with no import
         freezer.move_to("2026-11-05T23:59:59+00:00")
         async_fire_time_changed(hass)
