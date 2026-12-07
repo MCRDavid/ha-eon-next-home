@@ -400,8 +400,22 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         data = await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": device_id})
         return data.get("flexPlannedDispatches") or []
 
+    def polled_plan(self, device_id: str | None) -> list[dict[str, Any]] | None:
+        """E.ON's planned slots for this car as of the last poll; None if unknown.
+
+        None when the last poll was for another car, or there hasn't been one.
+        """
+        data = self.data or {}
+        if not device_id or _ev_device(data).get("id") != device_id:
+            return None
+        return data.get("flexPlannedDispatches") or []
+
     async def async_wait_for_new_plan(
-        self, before: list[dict[str, Any]] | None, device_id: str | None
+        self,
+        before: list[dict[str, Any]] | None,
+        device_id: str | None,
+        *,
+        compared: bool = True,
     ) -> dict[str, Any]:
         """Wait until E.ON's plan for `device_id` differs from `before`.
 
@@ -410,11 +424,16 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         are left out of every comparison, as E.ON drops them from its plan as
         they end. Returns the plan (see describe_plan) with changed: True, or
         the plan as it stands with changed: False if E.ON didn't change it in
-        time - it may have kept the same slots. With no `before` (it couldn't
-        be read), changed is None and the plan is the first one two checks
-        agree on. A check that fails is skipped; if every one fails, that's an
-        error. So is E.ON switching to another car while waiting: its plan
-        can't be compared with this one's.
+        time - it may have kept the same slots.
+
+        With compared False, `before` is only the last poll's plan (the plan
+        couldn't be read just before the change): it still decides when to
+        stop waiting, but it may be out of date, so changed is None. With no
+        `before` at all, the plan is the first one two checks agree on.
+
+        A check that fails is skipped; if every one fails, that's an error. So
+        is E.ON switching to another car while waiting: its plan can't be
+        compared with this one's.
         """
         plan: list[dict[str, Any]] | None = None
         settling: list[dict[str, Any]] | None = None
@@ -453,7 +472,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             )
         now = dt_util.utcnow()
         changed = (
-            None if before is None else _live_key(plan, now) != _live_key(before, now)
+            _live_key(plan, now) != _live_key(before, now)
+            if compared and before is not None
+            else None
         )
         return {"changed": changed, **describe_plan(plan)}
 

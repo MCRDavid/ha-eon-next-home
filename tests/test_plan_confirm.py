@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 import voluptuous as vol
@@ -342,7 +342,7 @@ async def test_no_car_means_no_plan_and_no_query(make_coord) -> None:
 # ── Waiting for a new plan ─────────────────────────────────────────────────────
 
 
-async def _wait(coord, before, plans):
+async def _wait(coord, before, plans, **kwargs):
     """Wait for a new plan, E.ON answering with each of `plans` in turn."""
     coord.device_id = "DEV1"
     reads = AsyncMock(side_effect=plans)
@@ -350,7 +350,7 @@ async def _wait(coord, before, plans):
         patch.object(coord, "async_planned_dispatches", reads),
         patch(SLEEP, AsyncMock()) as sleep,
     ):
-        result = await coord.async_wait_for_new_plan(before, "DEV1")
+        result = await coord.async_wait_for_new_plan(before, "DEV1", **kwargs)
     assert all(c == call("DEV1") for c in reads.await_args_list)
     return result, reads.await_count, sleep
 
@@ -466,6 +466,35 @@ async def test_without_the_plan_before_the_first_settled_plan_is_returned(
     assert reads == 3
 
 
+async def test_the_last_polls_plan_decides_when_to_stop_but_isnt_compared(
+    make_coord,
+) -> None:
+    # E.ON hasn't re-planned at the first two looks: they agree, but on the old plan
+    result, reads, _ = await _wait(
+        make_coord(), [EARLY], [[EARLY], [EARLY], [LATE], [LATE]], compared=False
+    )
+    assert result == {"changed": None, **describe_plan([LATE])}
+    assert reads == 4
+
+
+async def test_a_plan_caught_mid_clear_isnt_returned_without_a_comparison(
+    make_coord,
+) -> None:
+    result, reads, _ = await _wait(
+        make_coord(), [EARLY], [[], [LATE], [LATE]], compared=False
+    )
+    assert result == {"changed": None, **describe_plan([LATE])}
+    assert reads == 3
+
+
+async def test_no_re_plan_in_time_without_a_comparison(make_coord) -> None:
+    result, reads, _ = await _wait(
+        make_coord(), [EARLY], [[EARLY]] * PLAN_CHECKS, compared=False
+    )
+    assert result == {"changed": None, **describe_plan([EARLY])}
+    assert reads == PLAN_CHECKS
+
+
 async def test_without_the_plan_before_an_unchanged_plan_is_returned(
     make_coord,
 ) -> None:
@@ -564,6 +593,7 @@ async def actions(hass):
         async_replan=AsyncMock(return_value=HELD),
         async_request_refresh=AsyncMock(),
         async_planned_dispatches=AsyncMock(return_value=[EARLY]),
+        polled_plan=MagicMock(return_value=[BOOST]),
         async_wait_for_new_plan=AsyncMock(return_value=NEW),
     )
     calls = []
@@ -608,7 +638,10 @@ async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> No
         "async_request_refresh",
     ]
     coordinator.async_planned_dispatches.assert_awaited_once_with("DEV1")
-    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY], "DEV1")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        [EARLY], "DEV1", compared=True
+    )
+    coordinator.polled_plan.assert_not_called()
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
         target_soc=80, ready_by=None
     )
@@ -630,7 +663,9 @@ async def test_replan_can_wait_for_the_plan(hass, actions) -> None:
         "async_wait_for_new_plan",
         "async_request_refresh",
     ]
-    coordinator.async_wait_for_new_plan.assert_awaited_once_with([EARLY], "DEV1")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        [EARLY], "DEV1", compared=True
+    )
 
 
 @pytest.mark.parametrize("data", [{}, {"wait_for_plan": False}])
@@ -705,7 +740,11 @@ async def test_the_write_is_made_when_the_plan_before_cant_be_read(
     )
     # As it would be without wait_for_plan, with the plan uncompared
     assert response == {**HELD, "plan": unknown}
-    coordinator.async_wait_for_new_plan.assert_awaited_once_with(None, "DEV1")
+    # The last poll's plan decides when to stop, but isn't compared with
+    coordinator.polled_plan.assert_called_once_with("DEV1")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        [BOOST], "DEV1", compared=False
+    )
     assert "Couldn't read E.ON Next's plan before the change: Too many requests" in (
         caplog.messages
     )
@@ -755,3 +794,27 @@ def test_live_slots(end, live) -> None:
     assert _live_key([slot], NOW) == (
         (("2026-12-07T10:00:00+00:00", end, "SMART"),) if live else ()
     )
+
+
+# ── The plan as of the last poll ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("data", "device_id", "expected"),
+    [
+        (_snapshot([EARLY]), "DEV1", [EARLY]),
+        (_snapshot([]), "DEV1", []),
+        ({"devices": [_ev("DEV1")]}, "DEV1", []),
+        ({"devices": [_ev("DEV1")], "flexPlannedDispatches": None}, "DEV1", []),
+        # The last poll was for another car, or there wasn't one
+        (_snapshot([EARLY], dev_id="DEV2"), "DEV1", None),
+        (None, "DEV1", None),
+        ({}, "DEV1", None),
+        # No car to ask about
+        (_snapshot([EARLY]), None, None),
+    ],
+)
+async def test_polled_plan(make_coord, data, device_id, expected) -> None:
+    coord = make_coord()
+    coord.data = data
+    assert coord.polled_plan(device_id) == expected

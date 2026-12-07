@@ -132,8 +132,8 @@ async def _with_plan(
     The plan is read before the write so a change E.ON makes straight away
     still counts. The wait happens after the write has released its lock, so
     the entities can be changed meanwhile. If the plan can't be read before
-    the write, the write is still made and the plan returned without a
-    comparison.
+    the write, the write is still made; the last poll's plan then decides
+    when to stop waiting, and the plan is returned without a comparison.
     """
     if not call.data[ATTR_WAIT_FOR_PLAN]:
         return await write()
@@ -141,15 +141,20 @@ async def _with_plan(
     # car's plan can't be compared with this one's
     device_id = coordinator.device_id
     before: list[dict[str, Any]] | None
+    compared = True
     try:
         before = await coordinator.async_planned_dispatches(device_id)
     except UpdateFailed as err:
-        # Still make the write, as without wait_for_plan: the plan just can't
-        # be compared with what came before (changed is None)
+        # Still make the write, as without wait_for_plan. The last poll's plan
+        # stands in to tell when E.ON has re-planned (so the old plan, or one
+        # caught mid-clear, isn't returned), but it may be out of date, so the
+        # plan is returned without a comparison (changed is None)
         _LOGGER.debug("Couldn't read E.ON Next's plan before the change: %s", err)
-        before = None
+        before, compared = coordinator.polled_plan(device_id), False
     result = await write()
-    plan = await coordinator.async_wait_for_new_plan(before, device_id)
+    plan = await coordinator.async_wait_for_new_plan(
+        before, device_id, compared=compared
+    )
     await coordinator.async_request_refresh()
     return {**result, "plan": plan}
 
