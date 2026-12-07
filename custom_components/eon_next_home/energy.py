@@ -59,6 +59,7 @@ from .const import (
 from .coordinator import EonNextEVCoordinator
 
 if TYPE_CHECKING:
+    from .account import EonNextAccountCoordinator
     from .history import EonNextChargingHistoryCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +77,8 @@ class EonNextData:
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+    # Balance and payments (account.py)
+    account: EonNextAccountCoordinator | None = None
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────

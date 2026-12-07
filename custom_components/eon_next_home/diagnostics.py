@@ -79,6 +79,11 @@ async def async_get_config_entry_diagnostics(
         "charging_history": _coordinator(data.history, secrets)
         if data.history
         else None,
+        # The balance and payments are the person's own finances: only whether
+        # they're being read, never the figures
+        "account": {**_coordinator(data.account, secrets), "data": REDACTED}
+        if data.account
+        else None,
     }
 
 

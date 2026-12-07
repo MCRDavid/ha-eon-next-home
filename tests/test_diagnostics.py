@@ -84,7 +84,7 @@ def entry(hass):
     return entry
 
 
-def _load(hass, entry, history=True):
+def _load(hass, entry, history=True, account=True):
     tariff = FuelTariff(
         fuel="electricity",
         tariff_type="ElectricityTariffType",
@@ -115,6 +115,11 @@ def _load(hass, entry, history=True):
             {"sessions": [{"energyAdded": 14.8, "accountNumber": "A-E923A55B"}]}
         )
         if history
+        else None,
+        account=_coordinator(
+            {"balance": 4321.09, "payment": 876.54}, interval=timedelta(hours=6)
+        )
+        if account
         else None,
     )
 
@@ -228,3 +233,22 @@ async def test_identifiers_in_an_error_message_are_removed(hass, entry) -> None:
     text = json.dumps(result, cls=JSONEncoder)
     for secret in ("sk_live_secret", "jwt-secret", "A-E923A55B", "0000000134a6"):
         assert secret not in text
+
+
+async def test_account_figures_never_appear(hass, entry) -> None:
+    _load(hass, entry)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["account"] == {
+        "last_update_success": True,
+        "last_exception": None,
+        "update_interval_seconds": 21600,
+        "data": R,
+    }
+    text = json.dumps(result, cls=JSONEncoder)
+    assert "4321" not in text and "876" not in text
+
+
+async def test_without_account_figures(hass, entry) -> None:
+    _load(hass, entry, account=False)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["account"] is None
