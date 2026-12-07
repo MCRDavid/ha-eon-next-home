@@ -56,7 +56,7 @@ from .const import (
     TARIFF_ENDING_WARNING_DAYS,
     TARIFF_SCAN_INTERVAL,
 )
-from .coordinator import EonNextEVCoordinator
+from .coordinator import RATE_LIMIT_ERROR, EonNextEVCoordinator, RidesOutBlips
 
 if TYPE_CHECKING:
     from .history import EonNextChargingHistoryCoordinator
@@ -193,8 +193,9 @@ def _parse_tariff(
             )
     parsed.windows.sort(key=lambda w: w.start)
     parsed.ends = dt_util.parse_datetime(
-        agreement.get("validTo") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        agreement.get("validTo")
+        or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    )
     if parsed.ends:
         parsed.renewed = any(_starts_by(a, parsed.ends) for a in all_agreements or [])
 
@@ -214,8 +215,9 @@ def _starts_by(agreement: dict[str, Any], ends: datetime) -> bool:
     if agreement.get("isRevoked") or (agreement.get("tariff") or {}).get("isExport"):
         return False
     start = dt_util.parse_datetime(
-        agreement.get("validFrom") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        agreement.get("validFrom")
+        or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    )
     return start is not None and start >= ends
 
 
@@ -224,8 +226,13 @@ def tariff_ending_issue_id(account_number: str, fuel: str) -> str:
     return f"{ISSUE_TARIFF_ENDING}_{account_number}_{fuel}"
 
 
-class EonNextTariffCoordinator(DataUpdateCoordinator[dict[str, FuelTariff | None]]):
-    """Fetches the active electricity and gas tariffs."""
+class EonNextTariffCoordinator(
+    RidesOutBlips, DataUpdateCoordinator[dict[str, FuelTariff | None]]
+):
+    """Fetches the active electricity and gas tariffs.
+
+    Keeps the last tariffs through a rate limit (see RidesOutBlips).
+    """
 
     def __init__(self, hass: HomeAssistant, ev: EonNextEVCoordinator) -> None:
         """Initialise the coordinator."""
@@ -253,9 +260,15 @@ class EonNextTariffCoordinator(DataUpdateCoordinator[dict[str, FuelTariff | None
 
     async def _async_update_data(self) -> dict[str, FuelTariff | None]:
         """Fetch the active agreements."""
-        data = await self._ev.async_graphql_query(
-            QUERY_TARIFFS, {"accountNumber": self.account_number}
-        )
+        try:
+            data = await self._ev.async_graphql_query(
+                QUERY_TARIFFS, {"accountNumber": self.account_number}
+            )
+        except UpdateFailed as err:
+            return self._ride_out(
+                err, (RATE_LIMIT_ERROR,), timedelta(minutes=TARIFF_SCAN_INTERVAL)
+            )
+        self._note_good_poll()
         account = data.get("account") or {}
         self.property_ids = [
             p["id"] for p in account.get("properties") or [] if p.get("id")
@@ -454,11 +467,15 @@ def _is_gateway_timeout(err: UpdateFailed) -> bool:
     )
 
 
-class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | None]]):
+class EonNextConsumptionCoordinator(
+    RidesOutBlips, DataUpdateCoordinator[dict[str, datetime | None]]
+):
     """Imports half-hourly meter readings as external statistics.
 
     The data is the end of the latest imported reading per fuel, which the
     "data up to" sensors show so users can see how far behind E.ON Next is.
+    A rate limit keeps those (see RidesOutBlips): nothing new was imported,
+    so they are still right.
     """
 
     def __init__(
@@ -482,6 +499,10 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         self._import_lock = asyncio.Lock()
         # The latest whole day of readings per fuel, for the previous day sensors
         self.previous_day: dict[str, DayTotal] = {}
+        # Whether the last import failed, even if a rate limit was ridden out
+        # (which keeps last_update_success true): the Readings Stale sensors
+        # report it as last_import_succeeded
+        self.import_failed = False
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -502,13 +523,22 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
             try:
                 for fuel in self.fuels:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
-            except UpdateFailed:
+            except UpdateFailed as err:
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped rather than waiting
                 # a full day to try again
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
-                raise
+                self.import_failed = True
+                kept = self._ride_out(
+                    err,
+                    (RATE_LIMIT_ERROR,),
+                    timedelta(minutes=CONSUMPTION_SCAN_INTERVAL),
+                )
+                # A fuel imported before the rate limit shows its new readings
+                return {**kept, **latest}
             self.update_interval = timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+            self.import_failed = False
+            self._note_good_poll()
             if full:
                 data = {**self._entry.data, CONF_STATISTICS_VERSION: STATISTICS_VERSION}
                 data.pop(CONF_BACKFILL_PROGRESS, None)

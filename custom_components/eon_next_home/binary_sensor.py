@@ -639,7 +639,9 @@ class EonNextReadingsStaleBinarySensor(
         return {
             "readings_up_to": up_to.isoformat() if up_to else None,
             "stale_after_hours": READINGS_STALE_HOURS,
-            "last_import_succeeded": self.coordinator.last_update_success,
+            # A rate limit ridden out still counts as a failed import
+            "last_import_succeeded": self.coordinator.last_update_success
+            and not self.coordinator.import_failed,
         }
 
     @callback
