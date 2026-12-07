@@ -19,6 +19,7 @@ from custom_components.eon_next_home import binary_sensor as bs
 from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home import sensor as sn
 from custom_components.eon_next_home.account import (
+    ACCOUNT_RETRY_INTERVAL,
     ACCOUNT_SCAN_INTERVAL,
     QUERY_ACCOUNT_BALANCE,
     EonNextAccountCoordinator,
@@ -55,6 +56,33 @@ NOTHING = dict.fromkeys(PARSED)
 # ── Parsing ─────────────────────────────────────────────────────────────────
 
 
+def _dd(**fields):
+    """An ordinary direct debit schedule node, with these fields."""
+    return {
+        "scheduleType": "DIRECT_DEBIT",
+        "reason": "GENERAL_ACCOUNT_PAYMENT",
+        **fields,
+    }
+
+
+def _schedules(*nodes):
+    return {"account": {"paymentSchedules": {"edges": [{"node": n} for n in nodes]}}}
+
+
+CARD = {
+    "scheduleType": "CARD_PAYMENT",
+    "reason": "GENERAL_ACCOUNT_PAYMENT",
+    "paymentAmount": 5000,
+    "paymentDay": 3,
+}
+DEBT_PLAN = {
+    "scheduleType": "DIRECT_DEBIT",
+    "reason": "DEBT_REPAYMENT_PLAN",
+    "paymentAmount": 2000,
+    "paymentDay": 20,
+}
+
+
 def test_parse_account_in_pounds() -> None:
     assert parse_account(ACCOUNT_BALANCE) == PARSED
 
@@ -87,6 +115,8 @@ def test_parse_account_with_nothing_given(data) -> None:
         (0, 0.0),
         ("-1234", -12.34),
         (1999.0, 19.99),
+        # Whole pence: Kraken's amounts are integers, but a stray fraction rounds
+        (1.6, 0.02),
         (None, None),
         ("x", None),
         # A boolean isn't an amount, though Python would count True as 1
@@ -106,12 +136,7 @@ def test_only_a_real_boolean_is_a_verdict(value) -> None:
             "canRenewTariff": value,
             "paymentSchedules": {
                 "edges": [
-                    {
-                        "node": {
-                            "isVariablePaymentAmount": value,
-                            "isPaymentHoliday": value,
-                        }
-                    }
+                    {"node": _dd(isVariablePaymentAmount=value, isPaymentHoliday=value)}
                 ]
             },
         }
@@ -128,24 +153,60 @@ def test_only_a_real_boolean_is_a_verdict(value) -> None:
 
 def test_a_variable_direct_debit_has_no_fixed_amount() -> None:
     # As E.ON gave it on 7 Dec 2026 for an account paying each bill as it comes
-    node = {"paymentAmount": 0, "isVariablePaymentAmount": True}
-    data = {"account": {"paymentSchedules": {"edges": [{"node": node}]}}}
-    parsed = parse_account(data)
+    parsed = parse_account(
+        _schedules(_dd(paymentAmount=0, isVariablePaymentAmount=True))
+    )
     assert parsed["payment"] is None
     assert parsed["variable_payment"] is True
 
 
 @pytest.mark.parametrize("variable", [False, None])
 def test_a_fixed_direct_debit_keeps_its_amount(variable) -> None:
-    node = {"paymentAmount": 0, "isVariablePaymentAmount": variable}
-    data = {"account": {"paymentSchedules": {"edges": [{"node": node}]}}}
+    data = _schedules(_dd(paymentAmount=0, isVariablePaymentAmount=variable))
     assert parse_account(data)["payment"] == 0.0
 
 
+def test_the_direct_debit_is_picked_over_other_ways_of_paying() -> None:
+    parsed = parse_account(_schedules(CARD, _dd(paymentAmount=14000, paymentDay=15)))
+    assert (parsed["payment"], parsed["payment_day"]) == (140.0, 15)
+
+
+def test_ordinary_payments_are_preferred_over_a_debt_repayment_plan() -> None:
+    data = _schedules(DEBT_PLAN, _dd(paymentAmount=14000, paymentDay=15))
+    parsed = parse_account(data)
+    assert (parsed["payment"], parsed["payment_day"]) == (140.0, 15)
+
+
+def test_another_direct_debit_is_used_without_an_ordinary_one() -> None:
+    parsed = parse_account(_schedules(CARD, DEBT_PLAN))
+    assert (parsed["payment"], parsed["payment_day"]) == (20.0, 20)
+
+
+@pytest.mark.parametrize(
+    "nodes",
+    [
+        (CARD,),
+        ({**CARD, "scheduleType": "BACS_TRANSFER"},),
+        ({**CARD, "scheduleType": None},),
+        # No scheduleType at all: can't tell it's a direct debit
+        ({"paymentAmount": 14000, "paymentDay": 15},),
+    ],
+)
+def test_without_a_direct_debit_it_is_unknown(nodes) -> None:
+    parsed = parse_account(_schedules(*nodes))
+    for key in (
+        "payment",
+        "payment_frequency",
+        "payment_every",
+        "payment_day",
+        "variable_payment",
+        "payment_holiday",
+    ):
+        assert parsed[key] is None, key
+
+
 def test_a_frequency_that_isnt_text_is_unknown() -> None:
-    data = {
-        "account": {"paymentSchedules": {"edges": [{"node": {"paymentFrequency": 3}}]}}
-    }
+    data = _schedules(_dd(paymentFrequency=3))
     assert parse_account(data)["payment_frequency"] is None
 
 
@@ -157,9 +218,11 @@ def test_the_query() -> None:
         "balanceDetails(includeAllLedgers: true) { amountAsMinorUnits }"
         in QUERY_ACCOUNT_BALANCE
     )
-    # Only the direct debit in force now
-    assert "paymentSchedules(active: true, first: 1)" in QUERY_ACCOUNT_BALANCE
+    # The schedules in force now, to pick the direct debit from
+    assert "paymentSchedules(active: true, first: 10)" in QUERY_ACCOUNT_BALANCE
     for field in (
+        "scheduleType",
+        "reason",
         "projectedBalance",
         "shouldReviewPayments",
         "canRenewTariff",
@@ -252,6 +315,28 @@ async def test_a_rate_limit_on_the_first_poll_is_a_failure(hass, ev) -> None:
     account = EonNextAccountCoordinator(hass, ev)
     await _poll(account, ev, T0, RATE_LIMITED)
     assert not account.last_update_success
+
+
+@pytest.mark.parametrize("error", [RATE_LIMITED, OFFLINE])
+async def test_a_failed_first_read_is_retried_in_minutes(hass, ev, error) -> None:
+    account = EonNextAccountCoordinator(hass, ev)
+    await _poll(account, ev, T0, error)
+    assert ACCOUNT_RETRY_INTERVAL == 5
+    assert account.update_interval == timedelta(minutes=5)
+    await _poll(account, ev, T0 + timedelta(minutes=5), error)
+    assert account.update_interval == timedelta(minutes=5)
+    # ...then every 6 hours once it has read the figures
+    await _poll(account, ev, T0 + timedelta(minutes=10), ACCOUNT_BALANCE)
+    assert account.last_update_success
+    assert account.update_interval == timedelta(hours=6)
+
+
+@pytest.mark.parametrize("error", [RATE_LIMITED, OFFLINE])
+async def test_a_later_failure_keeps_the_six_hour_interval(hass, ev, error) -> None:
+    account = EonNextAccountCoordinator(hass, ev)
+    await _poll(account, ev, T0, ACCOUNT_BALANCE)
+    await _poll(account, ev, T0 + timedelta(hours=6), error)
+    assert account.update_interval == timedelta(hours=6)
 
 
 # ── Entities ────────────────────────────────────────────────────────────────

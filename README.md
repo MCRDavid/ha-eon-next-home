@@ -62,9 +62,9 @@ Statistics aren't entity states, so they can't be shown on most cards or used in
 | Electricity Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
 | Electricity Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
 | Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
-| Account Balance | Your balance with E.ON Next in £: positive in credit, negative in debit. On the E.ON Next Energy device, like the other account figures, which are all updated every 6 hours | — |
+| Account Balance | Your balance with E.ON Next in £: positive in credit, negative in debit. On the E.ON Next Energy device, like the other account figures, which are all updated every 6 hours (every 5 minutes until the first read succeeds) | — |
 | Projected Balance | Where E.ON expects your balance to be in a year's time, in £ | — |
-| Direct Debit | Your current direct debit in £; unknown on a variable direct debit, which takes each bill as it comes. Attributes `payment_frequency` (`monthly`, `weekly` or `planned`), `payment_every` (e.g. 1 for every month), `payment_day`, `variable_payment`, `payment_holiday` and `suggested_payment` (what E.ON's last payment review suggested) | — |
+| Direct Debit | Your current direct debit in £ (for ordinary account payments, if there's also one for, say, a debt repayment plan); unknown on a variable direct debit, which takes each bill as it comes, or if you pay another way. Attributes `payment_frequency` (`monthly`, `weekly` or `planned`), `payment_every` (e.g. 1 for every month), `payment_day`, `variable_payment`, `payment_holiday` and `suggested_payment` (what E.ON's last payment review suggested) | — |
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 

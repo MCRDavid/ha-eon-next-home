@@ -22,6 +22,14 @@ _LOGGER = logging.getLogger(__name__)
 # The balance moves once a day at most (a bill, a payment), so a few times a
 # day is plenty
 ACCOUNT_SCAN_INTERVAL = 6 * 60  # minutes
+# Until the first good read: setup sends several queries at once, so a rate
+# limit or network blip then shouldn't leave the figures unknown for 6 hours
+ACCOUNT_RETRY_INTERVAL = 5  # minutes
+
+# The direct debit: an account can also have card, BACS, payment slip or
+# custom schedules, and schedules for a debt repayment plan or a final payment
+DIRECT_DEBIT = "DIRECT_DEBIT"
+GENERAL_ACCOUNT_PAYMENT = "GENERAL_ACCOUNT_PAYMENT"
 
 # includeAllLedgers: E.ON's schema advises it, as otherwise only the main
 # ledger counts towards the balance
@@ -37,9 +45,11 @@ query GetAccountBalance($accountNumber: String!) {
       targetBalance
       reviewedAt
     }
-    paymentSchedules(active: true, first: 1) {
+    paymentSchedules(active: true, first: 10) {
       edges {
         node {
+          scheduleType
+          reason
           paymentAmount
           paymentFrequency
           paymentFrequencyMultiplier
@@ -68,12 +78,26 @@ def _flag(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _direct_debit(edges: list[dict[str, Any] | None]) -> dict[str, Any]:
+    """The active direct debit schedule; empty if there isn't one.
+
+    One for ordinary account payments (GENERAL_ACCOUNT_PAYMENT, E.ON's default)
+    is preferred over one for, say, a debt repayment plan.
+    """
+    debits = [
+        node
+        for node in ((edge or {}).get("node") for edge in edges)
+        if node and node.get("scheduleType") == DIRECT_DEBIT
+    ]
+    general = [d for d in debits if d.get("reason") == GENERAL_ACCOUNT_PAYMENT]
+    return (general or debits or [{}])[0]
+
+
 def parse_account(data: dict[str, Any]) -> dict[str, Any]:
     """The balance and payment figures, in pounds; None for any E.ON didn't give."""
     account = data.get("account") or {}
     adequacy = account.get("paymentAdequacy") or {}
-    edges = (account.get("paymentSchedules") or {}).get("edges") or []
-    schedule = ((edges[0] or {}).get("node") if edges else None) or {}
+    schedule = _direct_debit((account.get("paymentSchedules") or {}).get("edges") or [])
     frequency = schedule.get("paymentFrequency")
     variable = _flag(schedule.get("isVariablePaymentAmount"))
     # A variable direct debit takes each bill as it comes: E.ON gives its amount
@@ -118,10 +142,14 @@ class EonNextAccountCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, A
                 QUERY_ACCOUNT_BALANCE, {"accountNumber": self.account_number}
             )
         except UpdateFailed as err:
+            if self._good_at is None:
+                # Nothing read yet: try again soon rather than in 6 hours
+                self.update_interval = timedelta(minutes=ACCOUNT_RETRY_INTERVAL)
             # A rate limit is E.ON being busy, not the account changing: keep
             # the figures shown and look again next time
             return self._ride_out(
                 err, (RATE_LIMIT_ERROR,), timedelta(minutes=ACCOUNT_SCAN_INTERVAL)
             )
+        self.update_interval = timedelta(minutes=ACCOUNT_SCAN_INTERVAL)
         self._note_good_poll()
         return parse_account(data)

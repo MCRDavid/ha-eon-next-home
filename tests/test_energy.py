@@ -140,6 +140,8 @@ ACCOUNT_BALANCE = {
             "edges": [
                 {
                     "node": {
+                        "scheduleType": "DIRECT_DEBIT",
+                        "reason": "GENERAL_ACCOUNT_PAYMENT",
                         "paymentAmount": 14000,
                         "paymentFrequency": "Monthly",
                         "paymentFrequencyMultiplier": 1,
