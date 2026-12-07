@@ -75,6 +75,10 @@ def parse_account(data: dict[str, Any]) -> dict[str, Any]:
     edges = (account.get("paymentSchedules") or {}).get("edges") or []
     schedule = ((edges[0] or {}).get("node") if edges else None) or {}
     frequency = schedule.get("paymentFrequency")
+    variable = _flag(schedule.get("isVariablePaymentAmount"))
+    # A variable direct debit takes each bill as it comes: E.ON gives its amount
+    # as 0, which isn't what will be taken
+    payment = None if variable else _pounds(schedule.get("paymentAmount"))
     return {
         "balance": _pounds(
             (account.get("balanceDetails") or {}).get("amountAsMinorUnits")
@@ -85,11 +89,11 @@ def parse_account(data: dict[str, Any]) -> dict[str, Any]:
         "suggested_payment": _pounds(adequacy.get("suggestedDirectDebitAmount")),
         "target_balance": _pounds(adequacy.get("targetBalance")),
         "reviewed_at": adequacy.get("reviewedAt"),
-        "payment": _pounds(schedule.get("paymentAmount")),
+        "payment": payment,
         "payment_frequency": frequency.lower() if isinstance(frequency, str) else None,
         "payment_every": schedule.get("paymentFrequencyMultiplier"),
         "payment_day": schedule.get("paymentDay"),
-        "variable_payment": _flag(schedule.get("isVariablePaymentAmount")),
+        "variable_payment": variable,
         "payment_holiday": _flag(schedule.get("isPaymentHoliday")),
     }
 

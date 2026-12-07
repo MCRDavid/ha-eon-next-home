@@ -126,6 +126,22 @@ def test_only_a_real_boolean_is_a_verdict(value) -> None:
         assert parsed[key] is None, key
 
 
+def test_a_variable_direct_debit_has_no_fixed_amount() -> None:
+    # As E.ON gave it on 7 Dec 2026 for an account paying each bill as it comes
+    node = {"paymentAmount": 0, "isVariablePaymentAmount": True}
+    data = {"account": {"paymentSchedules": {"edges": [{"node": node}]}}}
+    parsed = parse_account(data)
+    assert parsed["payment"] is None
+    assert parsed["variable_payment"] is True
+
+
+@pytest.mark.parametrize("variable", [False, None])
+def test_a_fixed_direct_debit_keeps_its_amount(variable) -> None:
+    node = {"paymentAmount": 0, "isVariablePaymentAmount": variable}
+    data = {"account": {"paymentSchedules": {"edges": [{"node": node}]}}}
+    assert parse_account(data)["payment"] == 0.0
+
+
 def test_a_frequency_that_isnt_text_is_unknown() -> None:
     data = {
         "account": {"paymentSchedules": {"edges": [{"node": {"paymentFrequency": 3}}]}}

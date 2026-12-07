@@ -63,7 +63,7 @@ Statistics aren't entity states, so they can't be shown on most cards or used in
 | Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
 | Account Balance | Your balance with E.ON Next in £: positive in credit, negative in debit. On the E.ON Next Energy device, like the other account figures, which are all updated every 6 hours | — |
 | Projected Balance | Where E.ON expects your balance to be in a year's time, in £ | — |
-| Direct Debit | Your current direct debit in £. Attributes `payment_frequency` (`monthly`, `weekly` or `planned`), `payment_every` (e.g. 1 for every month), `payment_day`, `variable_payment`, `payment_holiday` and `suggested_payment` (what E.ON's last payment review suggested) | — |
+| Direct Debit | Your current direct debit in £; unknown on a variable direct debit, which takes each bill as it comes. Attributes `payment_frequency` (`monthly`, `weekly` or `planned`), `payment_every` (e.g. 1 for every month), `payment_day`, `variable_payment`, `payment_holiday` and `suggested_payment` (what E.ON's last payment review suggested) | — |
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
