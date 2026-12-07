@@ -28,7 +28,12 @@ from .const import (
     READINGS_STALE_HOURS,
     SMART_CONTROL_READY_STATES,
 )
-from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
+from .coordinator import (
+    EonNextEVCoordinator,
+    _ev_device,
+    _reading,
+    vehicle_link_problem,
+)
 from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 
@@ -379,14 +384,6 @@ class EonNextPlanLateBinarySensor(
             "ready_by": deadline.isoformat() if deadline else None,
             "minutes_late": late,
         }
-
-
-def _reading(value: Any) -> float | None:
-    """A Kraken DecimalReading's value ("65.00") as a number."""
-    try:
-        return float((value or {}).get("value"))
-    except (TypeError, ValueError):
-        return None
 
 
 class EonNextNoPlanBinarySensor(
