@@ -279,6 +279,7 @@ def _setup_data(tariff, has_ev):
             async_add_listener=lambda *a, **k: lambda: None,
         ),
         consumption=SimpleNamespace(fuels=[]),
+        account=None,
         history=None,
     )
 

@@ -20,6 +20,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .account import EonNextAccountCoordinator
 from .const import (
     ATTRIBUTION,
     DOMAIN,
@@ -152,6 +153,11 @@ async def async_setup_entry(
         EonNextReadingsStaleBinarySensor(data.consumption, fuel)
         for fuel in data.consumption.fuels
     ]
+    if data.account is not None:
+        entities += [
+            EonNextAccountBinarySensor(data.account, data.tariffs.device_info, d)
+            for d in ACCOUNT_BINARY_SENSOR_DESCRIPTIONS
+        ]
     async_add_entities(entities)
 
 
@@ -680,3 +686,68 @@ class EonNextReadingsStaleBinarySensor(
         """Cancel any pending timer."""
         self._cancel_stale_timer()
         await super().async_will_remove_from_hass()
+
+
+# ── Account ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, kw_only=True)
+class EonNextAccountBinarySensorDescription(BinarySensorEntityDescription):
+    """One of E.ON's yes/no verdicts on the account, with figures behind it."""
+
+    attr_keys: tuple[str, ...] = ()
+
+
+ACCOUNT_BINARY_SENSOR_DESCRIPTIONS: tuple[
+    EonNextAccountBinarySensorDescription, ...
+] = (
+    # E.ON's own review: on when it thinks the direct debit should change
+    EonNextAccountBinarySensorDescription(
+        key="should_review_payments",
+        name="Payments Need Review",
+        icon="mdi:cash-sync",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        attr_keys=("payment", "suggested_payment", "target_balance", "reviewed_at"),
+    ),
+    EonNextAccountBinarySensorDescription(
+        key="can_renew_tariff",
+        name="Tariff Renewal Available",
+        icon="mdi:file-sign",
+    ),
+)
+
+
+class EonNextAccountBinarySensor(
+    CoordinatorEntity[EonNextAccountCoordinator], BinarySensorEntity
+):
+    """A yes/no figure from the account; unknown when E.ON doesn't give one."""
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    entity_description: EonNextAccountBinarySensorDescription
+
+    def __init__(
+        self,
+        coordinator: EonNextAccountCoordinator,
+        device_info: Any,
+        description: EonNextAccountBinarySensorDescription,
+    ) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.account_number}_{description.key}"
+        self._attr_device_info = device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return E.ON's answer."""
+        return (self.coordinator.data or {}).get(self.entity_description.key)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The figures behind E.ON's payment review."""
+        keys = self.entity_description.attr_keys
+        if not keys:
+            return None
+        data = self.coordinator.data or {}
+        return {key: data.get(key) for key in keys}
