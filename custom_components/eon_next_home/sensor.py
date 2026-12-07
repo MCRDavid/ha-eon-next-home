@@ -16,7 +16,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -24,7 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, DOMAIN
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .coordinator import EonNextEVCoordinator, _ev_device, _reading
 from .energy import (
     CURRENCY,
     DayTotal,
@@ -85,6 +85,21 @@ def _device_state_attrs(data: dict) -> dict[str, Any]:
     return {"suspended": (_ev_device(data).get("status") or {}).get("isSuspended")}
 
 
+def _ev_status(data: dict) -> dict:
+    return _ev_device(data).get("status") or {}
+
+
+def _battery_level_attrs(data: dict) -> dict[str, Any]:
+    """When the car's charge was read: E.ON's figure can be hours old."""
+    return {
+        "reading_at": (_ev_status(data).get("stateOfCharge") or {}).get("timestamp")
+    }
+
+
+def _charge_limit(data: dict) -> int | None:
+    return (_ev_status(data).get("stateOfChargeLimit") or {}).get("upperSocLimit")
+
+
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
     # ── Live status ──────────────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -109,6 +124,25 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:car-electric",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _ev_device(d).get("name"),
+    ),
+    # ── Car battery ───────────────────────────────────────────────────────────
+    EonNextEVSensorDescription(
+        key="battery_level",
+        name="Battery Level",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=lambda d: _reading(_ev_status(d).get("stateOfCharge")),
+        attrs_fn=_battery_level_attrs,
+    ),
+    EonNextEVSensorDescription(
+        # The car's own limit, which E.ON can't charge past (not Target Charge)
+        key="car_charge_limit",
+        name="Car Charge Limit",
+        icon="mdi:battery-lock",
+        native_unit_of_measurement=PERCENTAGE,
+        value_fn=_charge_limit,
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(

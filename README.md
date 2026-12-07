@@ -46,6 +46,8 @@ Statistics aren't entity states, so they can't be shown on most cards or used in
 | Smart Charge Status | Device registration status (`Live` / `Suspended`) | — |
 | Smart Charge State | What E.ON's app shows for the car, from Kraken's device state: e.g. `smart_control_capable` (home and plugged in, nothing scheduled yet), `smart_control_in_progress` (smart charging scheduled or running), `smart_control_not_available` (away or unplugged), `lost_connection`. Attribute `suspended` | — |
 | Vehicle | Your registered EV name (e.g. Audi Q4 e-tron) | Diagnostic |
+| Battery Level | The car's battery level (%) as E.ON last heard it. It isn't live and can be hours old, so check attribute `reading_at` (when it was read). Unknown if E.ON doesn't report it | — |
+| Car Charge Limit | The charge limit set in the car (%), which E.ON can't charge past. Not the same as the Target Charge number. Unknown if E.ON doesn't report it | — |
 | Smart Charge Window Start | Start time of the next planned charging window. Attributes `slots` (every planned slot: `start`, `end`, `energy_kwh`, `source`) and `slot_count` | — |
 | Smart Charge Window End | End time of the last planned charging window | — |
 | Smart Charge Energy | Total kWh planned for the upcoming session | — |
