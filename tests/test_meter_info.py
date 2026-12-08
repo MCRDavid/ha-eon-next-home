@@ -11,6 +11,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -41,9 +42,16 @@ def _device(
 ESME = _device("ESME", "1063 - Landis and Gyr", "00010001", "10203040")
 GSME = _device("GSME", "1063 - Landis and Gyr", "00020001", "50607080")
 
+
 # SMETS2 meters with a CAD and an IHD on the HAN
+def _agreement(key: str, mpxn: str, export: bool = False) -> dict:
+    return {"meterPoint": {key: mpxn}, "tariff": {"isExport": export}}
+
+
 METER_INFO = {
     "account": {
+        "electricityAgreements": [_agreement("mpan", "1200000000001")],
+        "gasAgreements": [_agreement("mprn", "9000000001")],
         "properties": [
             {
                 "electricityMeterPoints": [
@@ -101,7 +109,7 @@ METER_INFO = {
                     }
                 ],
             }
-        ]
+        ],
     },
     "smartMeterDataPreferences": {"readingFrequency": "HALF_HOURLY"},
 }
@@ -134,12 +142,17 @@ class FakeKraken:
     def __init__(self) -> None:
         self.meter_info: dict | Exception = copy.deepcopy(METER_INFO)
         self.meter_info_calls = 0
+        self.preferences_error: Exception | None = None
 
     async def query(self, _self, query: str, variables: dict | None = None) -> dict:
         if "GetEVData" in query:
             return EV_DATA
         if "GetTariffs" in query:
             return TARIFFS
+        if "GetDataPreferences" in query:
+            if self.preferences_error:
+                raise self.preferences_error
+            return {"smartMeterDataPreferences": {"readingFrequency": "HALF_HOURLY"}}
         if "GetMeterInfo" in query:
             self.meter_info_calls += 1
             if isinstance(self.meter_info, Exception):
@@ -244,6 +257,7 @@ def test_parse_meter_info_traditional_meter_and_empty() -> None:
     info = parse_meter_info(
         {
             "account": {
+                "gasAgreements": [_agreement("mprn", "9")],
                 "properties": [
                     {
                         "gasMeterPoints": [
@@ -259,7 +273,7 @@ def test_parse_meter_info_traditional_meter_and_empty() -> None:
                             }
                         ]
                     }
-                ]
+                ],
             }
         }
     )
@@ -454,8 +468,6 @@ async def test_meter_info_failure_does_not_block_setup(
     hass: HomeAssistant, entity_registry_enabled_by_default
 ) -> None:
     """If the meter query fails, setup carries on and the diagnostics are unavailable."""
-    from homeassistant.helpers.update_coordinator import UpdateFailed
-
     fake = FakeKraken()
     fake.meter_info = UpdateFailed("KT-CT-0000")
     entry = await _setup(hass, fake)
@@ -528,3 +540,77 @@ async def test_exchanged_meter_keeps_nothing_of_the_old_one(
         None,
         None,
     )
+
+
+def _point(id_key: str, mpxn: str, serial: str) -> dict:
+    return {id_key: mpxn, "meters": [{"serialNumber": serial}]}
+
+
+def test_only_meters_on_an_active_import_agreement() -> None:
+    """Export points and an old home's meters, listed first, are passed over."""
+    old_home = {
+        "electricityMeterPoints": [_point("mpan", "OLD", "S-OLD")],
+        "gasMeterPoints": [_point("mprn", "OLD-GAS", "G-OLD")],
+    }
+    home = {
+        "electricityMeterPoints": [
+            _point("mpan", "EXPORT", "S-EXPORT"),
+            _point("mpan", "IMPORT", "S-IMPORT"),
+        ]
+    }
+    info = parse_meter_info(
+        {
+            "account": {
+                "electricityAgreements": [
+                    _agreement("mpan", "EXPORT", export=True),
+                    _agreement("mpan", "IMPORT"),
+                ],
+                "gasAgreements": [],
+                "properties": [old_home, home],
+            }
+        }
+    )
+    assert list(info.meters) == ["electricity"]
+    assert info.meters["electricity"].serial_number == "S-IMPORT"
+
+
+async def test_failed_meter_query_is_retried_within_the_hour(
+    hass: HomeAssistant,
+) -> None:
+    """A new install gets its meter details an hour later, not a day later."""
+    fake = FakeKraken()
+    fake.meter_info = UpdateFailed("KT-CT-0000")
+    await _setup(hass, fake)
+    assert _meter_device(hass, "electricity").manufacturer is None
+
+    fake.meter_info = copy.deepcopy(METER_INFO)
+    with _patch(fake):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=61))
+        await hass.async_block_till_done()
+    assert _meter_device(hass, "electricity").manufacturer == "Landis and Gyr"
+
+    # Back to daily once it has worked
+    calls = fake.meter_info_calls
+    with _patch(fake):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=125))
+        await hass.async_block_till_done()
+    assert fake.meter_info_calls == calls
+
+
+async def test_data_preferences_error_keeps_the_meter_details(
+    hass: HomeAssistant, entity_registry_enabled_by_default
+) -> None:
+    """The frequency is unknown, but the meters are still described."""
+    fake = FakeKraken()
+    fake.preferences_error = UpdateFailed("KT-CT-0000")
+    await _setup(hass, fake)
+
+    assert _meter_device(hass, "electricity").manufacturer == "Landis and Gyr"
+    frequency = _entity_id(hass, f"{ACCOUNT}_electricity_meter_data_frequency")
+    assert hass.states.get(frequency).state == "unknown"
+
+    fake.preferences_error = None
+    with _patch(fake):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=61))
+        await hass.async_block_till_done()
+    assert hass.states.get(frequency).state == "half_hourly"

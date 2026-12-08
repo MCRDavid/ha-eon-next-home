@@ -87,6 +87,7 @@ def entry(hass):
 
 METER_INFO = {
     "account": {
+        "electricityAgreements": [{"meterPoint": {"mpan": "1200000000001"}}],
         "properties": [
             {
                 "electricityMeterPoints": [
@@ -110,7 +111,7 @@ METER_INFO = {
                     }
                 ]
             }
-        ]
+        ],
     },
     "smartMeterDataPreferences": {"readingFrequency": "HALF_HOURLY"},
 }

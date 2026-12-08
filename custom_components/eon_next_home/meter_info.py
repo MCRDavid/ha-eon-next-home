@@ -18,6 +18,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
+    UpdateFailed,
 )
 
 from .const import ATTRIBUTION, DOMAIN
@@ -27,12 +28,21 @@ from .energy import FUELS, EonNextTariffCoordinator, meter_identifier
 _LOGGER = logging.getLogger(__name__)
 
 METER_INFO_SCAN_INTERVAL = timedelta(hours=24)
+# After a failure, so a new install doesn't have bare meter devices for a day
+METER_INFO_RETRY_INTERVAL = timedelta(hours=1)
 
 _SMART_DEVICE_FIELDS = "type status manufacturer model firmwareVersion"
 
 QUERY_METER_INFO = f"""
 query GetMeterInfo($accountNumber: String!) {{
   account(accountNumber: $accountNumber) {{
+    electricityAgreements(active: true) {{
+      meterPoint {{ mpan }}
+      tariff {{ ... on TariffType {{ isExport }} }}
+    }}
+    gasAgreements(active: true) {{
+      meterPoint {{ mprn }}
+    }}
     properties {{
       electricityMeterPoints {{
         mpan
@@ -56,10 +66,16 @@ query GetMeterInfo($accountNumber: String!) {{
       }}
     }}
   }}
-  smartMeterDataPreferences(accountNumber: $accountNumber) {{
-    readingFrequency
-  }}
 }}
+"""
+
+# Asked on its own, so an error here doesn't lose the meter details
+QUERY_DATA_PREFERENCES = """
+query GetDataPreferences($accountNumber: String!) {
+  smartMeterDataPreferences(accountNumber: $accountNumber) {
+    readingFrequency
+  }
+}
 """
 
 # The smart device type that is the meter itself, per fuel (GBCS device types)
@@ -162,22 +178,37 @@ def _parse_meter(
     return details, network
 
 
+def _supplied_points(account: dict[str, Any], key: str, id_key: str) -> set[str]:
+    """The MPANs or MPRNs on the active import agreements."""
+    return {
+        (a.get("meterPoint") or {}).get(id_key)
+        for a in account.get(key) or []
+        if not (a.get("tariff") or {}).get("isExport")
+    } - {None}
+
+
 def parse_meter_info(data: dict[str, Any]) -> MeterInfo:
     """Turn the GetMeterInfo answer into MeterInfo.
 
-    Uses the first active meter found for each fuel across the account's properties.
+    Only meter points with an active import agreement count: the account can also
+    list an export point, or the meters of a home since moved out of. Uses the
+    first active meter found on them for each fuel.
     """
     info = MeterInfo(
         reading_frequency=_text(
             (data.get("smartMeterDataPreferences") or {}).get("readingFrequency")
         )
     )
-    for prop in (data.get("account") or {}).get("properties") or []:
-        for fuel, points_key, id_key in (
-            ("electricity", "electricityMeterPoints", "mpan"),
-            ("gas", "gasMeterPoints", "mprn"),
-        ):
+    account = data.get("account") or {}
+    for fuel, agreements_key, points_key, id_key in (
+        ("electricity", "electricityAgreements", "electricityMeterPoints", "mpan"),
+        ("gas", "gasAgreements", "gasMeterPoints", "mprn"),
+    ):
+        supplied = _supplied_points(account, agreements_key, id_key)
+        for prop in account.get("properties") or []:
             for point in prop.get(points_key) or []:
+                if point.get(id_key) not in supplied:
+                    continue
                 for meter in point.get("meters") or []:
                     if fuel in info.meters:
                         break
@@ -223,11 +254,23 @@ class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
 
     async def _async_update_data(self) -> MeterInfo:
         """Fetch the meters and keep their devices' details current."""
-        info = parse_meter_info(
-            await self._ev.async_graphql_query(
-                QUERY_METER_INFO, {"accountNumber": self.account_number}
+        variables = {"accountNumber": self.account_number}
+        self.update_interval = METER_INFO_SCAN_INTERVAL
+        try:
+            meters = await self._ev.async_graphql_query(QUERY_METER_INFO, variables)
+        except UpdateFailed:
+            self.update_interval = METER_INFO_RETRY_INTERVAL
+            raise
+        try:
+            preferences = await self._ev.async_graphql_query(
+                QUERY_DATA_PREFERENCES, variables
             )
-        )
+        except UpdateFailed as err:
+            _LOGGER.debug("Couldn't read the data frequency: %s", err)
+            self.update_interval = METER_INFO_RETRY_INTERVAL
+            last = self.data.reading_frequency if self.data else None
+            preferences = {"smartMeterDataPreferences": {"readingFrequency": last}}
+        info = parse_meter_info({**meters, **preferences})
         self._sync_devices(info)
         return info
 
