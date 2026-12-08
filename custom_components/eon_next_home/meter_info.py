@@ -3,6 +3,7 @@
 These change rarely (a firmware update, a meter exchange, a new in-home
 display), so they are fetched once at setup and then once a day.
 """
+
 from __future__ import annotations
 
 import logging
@@ -187,7 +188,9 @@ def parse_meter_info(data: dict[str, Any]) -> MeterInfo:
     return info
 
 
-def meter_fuels(coordinator: EonNextMeterInfoCoordinator, supplied: list[str]) -> list[str]:
+def meter_fuels(
+    coordinator: EonNextMeterInfoCoordinator, supplied: list[str]
+) -> list[str]:
     """Fuels to create meter entities for: the meters found, else the fuels supplied."""
     found = list(coordinator.data.meters) if coordinator.data else []
     return found or list(supplied)
@@ -256,7 +259,11 @@ class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
             device = next((d for d in devices if identifier in d.identifiers), None)
             if device is None or fuel not in info.meters:
                 continue
-            details = self._device_details(info.meters.get(fuel))
+            details = self._device_details(info.meters[fuel])
+            if details["serial_number"] in (None, device.serial_number):
+                # Same meter: a detail E.ON left out this time keeps its value.
+                # A new serial is a new meter, so nothing of the old one stays.
+                details = {k: v for k, v in details.items() if v is not None}
             if any(getattr(device, k) != v for k, v in details.items()):
                 registry.async_update_device(device.id, **details)
 
@@ -269,7 +276,9 @@ class EonNextMeterEntity(CoordinatorEntity[EonNextMeterInfoCoordinator]):
     _attr_entity_registry_enabled_default = False
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: EonNextMeterInfoCoordinator, fuel: str, key: str) -> None:
+    def __init__(
+        self, coordinator: EonNextMeterInfoCoordinator, fuel: str, key: str
+    ) -> None:
         """Initialise the entity."""
         super().__init__(coordinator)
         self.fuel = fuel
@@ -279,7 +288,9 @@ class EonNextMeterEntity(CoordinatorEntity[EonNextMeterInfoCoordinator]):
     @property
     def meter(self) -> MeterDetails | None:
         """This fuel's meter, if E.ON Next reported one."""
-        return (self.coordinator.data.meters if self.coordinator.data else {}).get(self.fuel)
+        return (self.coordinator.data.meters if self.coordinator.data else {}).get(
+            self.fuel
+        )
 
     @property
     def available(self) -> bool:

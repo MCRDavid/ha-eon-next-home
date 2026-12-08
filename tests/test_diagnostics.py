@@ -1,4 +1,5 @@
 """Tests for the diagnostics download: useful, and nothing secret or personal in it."""
+
 from __future__ import annotations
 
 import json
@@ -33,21 +34,37 @@ EV_DATA = {
             "id": "00000000-0002-4300-8080-0000000134a6",
             "name": "Dad's Enyaq",
             "deviceType": "ELECTRIC_VEHICLES",
-            "status": {"current": "LIVE", "currentState": "SMART_CONTROL_IN_PROGRESS", "isSuspended": False},
-            "preferences": {"schedules": [{"dayOfWeek": "MONDAY", "time": "04:00:00", "max": 100.0}]},
+            "status": {
+                "current": "LIVE",
+                "currentState": "SMART_CONTROL_IN_PROGRESS",
+                "isSuspended": False,
+            },
+            "preferences": {
+                "schedules": [{"dayOfWeek": "MONDAY", "time": "04:00:00", "max": 100.0}]
+            },
             "alerts": [],
             "make": "Skoda",
             "model": "Enyaq",
             "vehicleBatterySize": 77.0,
         }
     ],
-    "flexPlannedDispatches": [{"start": "2026-12-05T01:30:00+00:00", "end": "2026-12-05T04:00:00+00:00"}],
-    "registeredKrakenflexDevice": {"krakenflexDeviceId": "00000000-0002-4300-8080-0000000134a6", "status": "Live"},
+    "flexPlannedDispatches": [
+        {"start": "2026-12-05T01:30:00+00:00", "end": "2026-12-05T04:00:00+00:00"}
+    ],
+    "registeredKrakenflexDevice": {
+        "krakenflexDeviceId": "00000000-0002-4300-8080-0000000134a6",
+        "status": "Live",
+    },
 }
 
 
 def _coordinator(data, *, ok=True, exception=None, interval=timedelta(minutes=15)):
-    return SimpleNamespace(data=data, last_update_success=ok, last_exception=exception, update_interval=interval)
+    return SimpleNamespace(
+        data=data,
+        last_update_success=ok,
+        last_exception=exception,
+        update_interval=interval,
+    )
 
 
 @pytest.fixture
@@ -80,7 +97,13 @@ METER_INFO = {
                                 "serialNumber": "21E0000001",
                                 "meterType": "S2A",
                                 "smartDevices": [
-                                    {"type": "ESME", "status": "COMMISSIONED", "manufacturer": "1063 - Landis and Gyr", "model": "00010001", "firmwareVersion": "10203040"}
+                                    {
+                                        "type": "ESME",
+                                        "status": "COMMISSIONED",
+                                        "manufacturer": "1063 - Landis and Gyr",
+                                        "model": "00010001",
+                                        "firmwareVersion": "10203040",
+                                    }
                                 ],
                             }
                         ],
@@ -93,7 +116,7 @@ METER_INFO = {
 }
 
 
-def _load(hass, entry, history=True):
+def _load(hass, entry, history=True, account=True):
     tariff = FuelTariff(
         fuel="electricity",
         tariff_type="ElectricityTariffType",
@@ -101,14 +124,38 @@ def _load(hass, entry, history=True):
         product_code="NEXT-DRIVE",
         tariff_code="E-1R-NEXT-DRIVE-C",
         standing_charge=0.5,
-        windows=[RateWindow(datetime(2026, 12, 5, 0, 0, tzinfo=UTC), datetime(2026, 12, 5, 6, 0, tzinfo=UTC), 0.067)],
+        windows=[
+            RateWindow(
+                datetime(2026, 12, 5, 0, 0, tzinfo=UTC),
+                datetime(2026, 12, 5, 6, 0, tzinfo=UTC),
+                0.067,
+            )
+        ],
     )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
         ev=_coordinator(EV_DATA),
-        tariffs=_coordinator({"electricity": tariff, "gas": None}, interval=timedelta(hours=1)),
-        consumption=_coordinator({"electricity": datetime(2026, 12, 4, 23, 30, tzinfo=UTC)}, ok=False, exception=TimeoutError("gateway"), interval=None),
-        history=_coordinator({"sessions": [{"energyAdded": 14.8, "accountNumber": "A-E923A55B"}]}) if history else None,
-        meter_info=_coordinator(parse_meter_info(METER_INFO), interval=timedelta(days=1)),
+        tariffs=_coordinator(
+            {"electricity": tariff, "gas": None}, interval=timedelta(hours=1)
+        ),
+        consumption=_coordinator(
+            {"electricity": datetime(2026, 12, 4, 23, 30, tzinfo=UTC)},
+            ok=False,
+            exception=TimeoutError("gateway"),
+            interval=None,
+        ),
+        history=_coordinator(
+            {"sessions": [{"energyAdded": 14.8, "accountNumber": "A-E923A55B"}]}
+        )
+        if history
+        else None,
+        account=_coordinator(
+            {"balance": 4321.09, "payment": 876.54}, interval=timedelta(hours=6)
+        )
+        if account
+        else None,
+        meter_info=_coordinator(
+            parse_meter_info(METER_INFO), interval=timedelta(days=1)
+        ),
     )
 
 
@@ -117,7 +164,13 @@ async def test_secrets_and_identifiers_are_removed(hass, entry) -> None:
     result = await async_get_config_entry_diagnostics(hass, entry)
 
     text = json.dumps(result, cls=JSONEncoder)
-    for secret in ("sk_live_secret", "jwt-secret", "A-E923A55B", "0000000134a6", "Dad's Enyaq"):
+    for secret in (
+        "sk_live_secret",
+        "jwt-secret",
+        "A-E923A55B",
+        "0000000134a6",
+        "Dad's Enyaq",
+    ):
         assert secret not in text
 
     assert result["entry"] == {
@@ -145,11 +198,20 @@ async def test_what_helps_diagnose_a_problem_is_kept(hass, entry) -> None:
     assert ev["update_interval_seconds"] == 900
     device = ev["data"]["devices"][0]
     assert device["id"] == R and device["name"] == R
-    assert device["make"] == "Skoda" and device["model"] == "Enyaq" and device["vehicleBatterySize"] == 77.0
+    assert (
+        device["make"] == "Skoda"
+        and device["model"] == "Enyaq"
+        and device["vehicleBatterySize"] == 77.0
+    )
     assert device["status"]["currentState"] == "SMART_CONTROL_IN_PROGRESS"
-    assert device["preferences"] == {"schedules": [{"dayOfWeek": "MONDAY", "time": "04:00:00", "max": 100.0}]}
+    assert device["preferences"] == {
+        "schedules": [{"dayOfWeek": "MONDAY", "time": "04:00:00", "max": 100.0}]
+    }
     assert ev["data"]["flexPlannedDispatches"] == EV_DATA["flexPlannedDispatches"]
-    assert ev["data"]["registeredKrakenflexDevice"] == {"krakenflexDeviceId": R, "status": "Live"}
+    assert ev["data"]["registeredKrakenflexDevice"] == {
+        "krakenflexDeviceId": R,
+        "status": "Live",
+    }
     # Redaction works on a copy: the integration's own data is untouched
     assert EV_DATA["devices"][0]["name"] == "Dad's Enyaq"
 
@@ -159,7 +221,11 @@ async def test_what_helps_diagnose_a_problem_is_kept(hass, entry) -> None:
     assert electricity["tariff_code"] == "E-1R-NEXT-DRIVE-C"
     assert electricity["display_name"] == "Next Drive"
     assert electricity["windows"] == [
-        {"start": datetime(2026, 12, 5, 0, 0, tzinfo=UTC), "end": datetime(2026, 12, 5, 6, 0, tzinfo=UTC), "rate": 0.067}
+        {
+            "start": datetime(2026, 12, 5, 0, 0, tzinfo=UTC),
+            "end": datetime(2026, 12, 5, 6, 0, tzinfo=UTC),
+            "rate": 0.067,
+        }
     ]
     assert result["tariffs"]["data"]["gas"] is None
 
@@ -170,7 +236,9 @@ async def test_what_helps_diagnose_a_problem_is_kept(hass, entry) -> None:
         "update_interval_seconds": None,
         "data": {"electricity": datetime(2026, 12, 4, 23, 30, tzinfo=UTC)},
     }
-    assert result["charging_history"]["data"] == {"sessions": [{"energyAdded": 14.8, "accountNumber": R}]}
+    assert result["charging_history"]["data"] == {
+        "sessions": [{"energyAdded": 14.8, "accountNumber": R}]
+    }
 
 
 async def test_without_charging_history(hass, entry) -> None:
@@ -193,7 +261,10 @@ async def test_identifiers_in_an_error_message_are_removed(hass, entry) -> None:
     )
     result = await async_get_config_entry_diagnostics(hass, entry)
 
-    assert result["ev"]["last_exception"] == f"RuntimeError('No account {R}; device {R}; token {R}')"
+    assert (
+        result["ev"]["last_exception"]
+        == f"RuntimeError('No account {R}; device {R}; token {R}')"
+    )
     text = json.dumps(result, cls=JSONEncoder)
     for secret in ("sk_live_secret", "jwt-secret", "A-E923A55B", "0000000134a6"):
         assert secret not in text
@@ -211,3 +282,22 @@ async def test_meter_details_without_meter_identifiers(hass, entry) -> None:
     text = json.dumps(result, cls=JSONEncoder)
     for secret in ("1200000000001", "21E0000001"):
         assert secret not in text
+
+
+async def test_account_figures_never_appear(hass, entry) -> None:
+    _load(hass, entry)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["account"] == {
+        "last_update_success": True,
+        "last_exception": None,
+        "update_interval_seconds": 21600,
+        "data": R,
+    }
+    text = json.dumps(result, cls=JSONEncoder)
+    assert "4321" not in text and "876" not in text
+
+
+async def test_without_account_figures(hass, entry) -> None:
+    _load(hass, entry, account=False)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["account"] is None

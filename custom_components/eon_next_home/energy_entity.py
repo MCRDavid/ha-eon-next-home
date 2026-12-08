@@ -1,4 +1,5 @@
 """Shared base for entities backed by E.ON Next tariff and meter data."""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -20,7 +21,9 @@ class EonNextTariffEntity(CoordinatorEntity[EonNextTariffCoordinator]):
     _attr_attribution = ATTRIBUTION
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str, key: str) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, fuel: str, key: str
+    ) -> None:
         """Initialise the entity."""
         super().__init__(coordinator)
         self.fuel = fuel
@@ -97,10 +100,17 @@ def smart_slots(
     """
     slots = []
     for d in (ev_data or {}).get("plannedDispatches") or []:
-        if smart_only and ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]:
+        if (
+            smart_only
+            and ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]
+        ):
             continue
-        start = dt_util.parse_datetime(d.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        end = dt_util.parse_datetime(d.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        start = dt_util.parse_datetime(
+            d.get("start") or ""
+        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        end = dt_util.parse_datetime(
+            d.get("end") or ""
+        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
         if start and end and start.tzinfo and end.tzinfo:
             slots.append((start, end))
     return sorted(slots)
@@ -121,7 +131,9 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
         """Initialise the entity."""
         super().__init__(coordinator, "electricity", key)
         self._ev = ev
-        self._unsub_slot: CALLBACK_TYPE | None = None  # pragma: no mutate: None and "" are both falsy
+        self._unsub_slot: CALLBACK_TYPE | None = (
+            None  # pragma: no mutate: None and "" are both falsy
+        )
 
     def cheap_reason(self) -> str | None:
         """Why electricity is cheap right now: "off_peak", "smart_charge_slot" or None.

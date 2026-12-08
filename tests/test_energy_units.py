@@ -4,6 +4,7 @@ test_energy.py drives the whole integration end to end. These tests isolate one
 function at a time, so a wrong boundary, argument, key name or rounding shows up
 as a failing test rather than slipping through.
 """
+
 from __future__ import annotations
 
 import logging
@@ -73,7 +74,9 @@ def _reading(start: datetime, kwh: float = 1.0, cost: float | None = None) -> Re
 def _node(start: datetime, value: float = 1.0, pence: float | None = 10.0) -> dict:
     stats = []
     if pence is not None:
-        stats.append({"type": "CONSUMPTION_COST", "costInclTax": {"estimatedAmount": str(pence)}})
+        stats.append(
+            {"type": "CONSUMPTION_COST", "costInclTax": {"estimatedAmount": str(pence)}}
+        )
     return {
         "value": str(value),
         "startAt": start.isoformat(),
@@ -85,7 +88,9 @@ def _node(start: datetime, value: float = 1.0, pence: float | None = 10.0) -> di
 def _ev(return_value=None, side_effect=None) -> MagicMock:
     ev = MagicMock()
     ev.account_number = ACCOUNT
-    ev.async_graphql_query = AsyncMock(return_value=return_value, side_effect=side_effect)
+    ev.async_graphql_query = AsyncMock(
+        return_value=return_value, side_effect=side_effect
+    )
     return ev
 
 
@@ -94,7 +99,9 @@ def _tariff_coordinator(hass: HomeAssistant, ev=None) -> EonNextTariffCoordinato
 
 
 def _entry(hass: HomeAssistant, **data) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=ACCOUNT, data={"account_number": ACCOUNT, **data})
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=ACCOUNT, data={"account_number": ACCOUNT, **data}
+    )
     entry.add_to_hass(hass)
     return entry
 
@@ -107,11 +114,15 @@ def _consumption(
     tariffs_data=None,
 ) -> EonNextConsumptionCoordinator:
     tariffs = SimpleNamespace(
-        data={"electricity": object(), "gas": None} if tariffs_data is None else tariffs_data,
+        data={"electricity": object(), "gas": None}
+        if tariffs_data is None
+        else tariffs_data,
         property_ids=list(property_ids),
         device_info={"identifiers": {(DOMAIN, "x")}},
     )
-    return EonNextConsumptionCoordinator(hass, entry or _entry(hass), ev or _ev(), tariffs)
+    return EonNextConsumptionCoordinator(
+        hass, entry or _entry(hass), ev or _ev(), tariffs
+    )
 
 
 def _guard(calls: list, limit: int = 100) -> None:
@@ -138,7 +149,9 @@ def sleeps(hass: HomeAssistant):
 def test_upcoming_excludes_a_window_that_ends_exactly_now() -> None:
     ended = RateWindow(T0, T0 + timedelta(hours=1), 0.1)
     current = RateWindow(T0 + timedelta(hours=1), T0 + timedelta(hours=2), 0.2)
-    tariff = FuelTariff("electricity", "", None, None, None, None, windows=[ended, current])
+    tariff = FuelTariff(
+        "electricity", "", None, None, None, None, windows=[ended, current]
+    )
     assert tariff.upcoming(T0 + timedelta(hours=1)) == [current]
 
 
@@ -150,9 +163,9 @@ def test_pence_to_pounds_keeps_seven_decimals() -> None:
 
 
 def test_floor_hour_clears_minutes_seconds_and_microseconds() -> None:
-    assert _floor_hour(datetime(2026, 10, 1, 5, 45, 59, 123456, tzinfo=UTC)) == datetime(
-        2026, 10, 1, 5, tzinfo=UTC
-    )
+    assert _floor_hour(
+        datetime(2026, 10, 1, 5, 45, 59, 123456, tzinfo=UTC)
+    ) == datetime(2026, 10, 1, 5, tzinfo=UTC)
 
 
 def test_metadata_describes_a_cumulative_statistic() -> None:
@@ -169,7 +182,10 @@ def test_metadata_describes_a_cumulative_statistic() -> None:
 
 
 def test_statistic_id_lowercases_and_replaces_dashes() -> None:
-    assert statistic_id("A-1234-ABCD", "gas", "cost") == "eon_next_home:a_1234_abcd_gas_cost"
+    assert (
+        statistic_id("A-1234-ABCD", "gas", "cost")
+        == "eon_next_home:a_1234_abcd_gas_cost"
+    )
 
 
 def test_is_gateway_timeout() -> None:
@@ -229,7 +245,11 @@ def test_parse_tariff_skips_incomplete_rate_windows_but_keeps_a_zero_rate() -> N
                     {"validFrom": start, "validTo": None, "value": 1},  # no end
                     {"validFrom": None, "validTo": end, "value": 1},  # no start
                     {"validFrom": start, "validTo": end, "value": None},  # no value
-                    {"validFrom": start, "validTo": end, "value": 0},  # free electricity is valid
+                    {
+                        "validFrom": start,
+                        "validTo": end,
+                        "value": 0,
+                    },  # free electricity is valid
                 ]
             }
         }
@@ -239,7 +259,11 @@ def test_parse_tariff_skips_incomplete_rate_windows_but_keeps_a_zero_rate() -> N
 
 
 def test_parse_tariff_warns_only_when_no_rate_can_be_worked_out(caplog) -> None:
-    window = {"validFrom": "2026-11-03T00:00:00+00:00", "validTo": "2026-11-03T06:00:00+00:00", "value": 5}
+    window = {
+        "validFrom": "2026-11-03T00:00:00+00:00",
+        "validTo": "2026-11-03T06:00:00+00:00",
+        "value": 5,
+    }
     with caplog.at_level(logging.WARNING, logger=energy.__name__):
         _parse_tariff("electricity", [{"tariff": {"unitRate": 10}}])
         _parse_tariff("electricity", [{"tariff": {"unitRates": [window]}}])
@@ -289,7 +313,9 @@ async def test_tariff_coordinator_setup(hass: HomeAssistant) -> None:
     assert coord.property_ids == []
 
 
-async def test_tariff_update_queries_the_account_and_parses_each_fuel(hass: HomeAssistant) -> None:
+async def test_tariff_update_queries_the_account_and_parses_each_fuel(
+    hass: HomeAssistant,
+) -> None:
     ev = _ev(
         {
             "account": {
@@ -302,7 +328,9 @@ async def test_tariff_update_queries_the_account_and_parses_each_fuel(hass: Home
     coord = _tariff_coordinator(hass, ev)
     result = await coord._async_update_data()
 
-    ev.async_graphql_query.assert_awaited_once_with(QUERY_TARIFFS, {"accountNumber": ACCOUNT})
+    ev.async_graphql_query.assert_awaited_once_with(
+        QUERY_TARIFFS, {"accountNumber": ACCOUNT}
+    )
     assert coord.property_ids == ["42"]
     assert result["electricity"].fuel == "electricity"
     assert result["electricity"].unit_rate == 0.1
@@ -329,25 +357,36 @@ async def test_consumption_coordinator_setup(hass: HomeAssistant) -> None:
 async def test_fuels_are_those_with_a_tariff(hass: HomeAssistant) -> None:
     both = _consumption(hass, tariffs_data={"electricity": object(), "gas": object()})
     assert both.fuels == ["electricity", "gas"]
-    assert _consumption(hass, tariffs_data={"electricity": None, "gas": object()}).fuels == ["gas"]
+    assert _consumption(
+        hass, tariffs_data={"electricity": None, "gas": object()}
+    ).fuels == ["gas"]
     assert _consumption(hass, tariffs_data={}).fuels == []
 
 
-async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(hass: HomeAssistant) -> None:
+async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(
+    hass: HomeAssistant,
+) -> None:
     entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION})
-    coord = _consumption(hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()})
+    coord = _consumption(
+        hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()}
+    )
     latest = {"electricity": T0, "gas": T0 + timedelta(hours=1)}
     coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: latest[fuel])
     before = dict(entry.data)
 
     assert await coord._async_update_data() == latest
 
-    assert coord._async_import_fuel.await_args_list == [call("electricity", False), call("gas", False)]
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", False),
+        call("gas", False),
+    ]
     assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
     assert dict(entry.data) == before
 
 
-@pytest.mark.parametrize("progress", [{"electricity": "2026-10-14T00:00:00+00:00"}, None])
+@pytest.mark.parametrize(
+    "progress", [{"electricity": "2026-10-14T00:00:00+00:00"}, None]
+)
 @pytest.mark.parametrize("old_version", [1, None])
 async def test_full_import_records_the_new_version_and_clears_progress(
     hass: HomeAssistant, old_version, progress
@@ -385,8 +424,12 @@ async def test_a_failed_import_retries_soon_and_the_next_success_goes_back_to_da
     assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
 
 
-async def test_saving_backfill_progress_keeps_the_other_fuels_progress(hass: HomeAssistant) -> None:
-    entry = _entry(hass, **{CONF_BACKFILL_PROGRESS: {"gas": "2026-10-01T00:00:00+00:00"}})
+async def test_saving_backfill_progress_keeps_the_other_fuels_progress(
+    hass: HomeAssistant,
+) -> None:
+    entry = _entry(
+        hass, **{CONF_BACKFILL_PROGRESS: {"gas": "2026-10-01T00:00:00+00:00"}}
+    )
     coord = _consumption(hass, entry=entry)
 
     coord._save_backfill_progress("electricity", datetime(2026, 10, 14, 5, tzinfo=UTC))
@@ -401,7 +444,9 @@ async def test_saving_backfill_progress_keeps_the_other_fuels_progress(hass: Hom
 # ── _write_statistics ──────────────────────────────────────────────────────────
 
 
-async def test_write_statistics_sums_hourly_and_rounds(hass: HomeAssistant, caplog) -> None:
+async def test_write_statistics_sums_hourly_and_rounds(
+    hass: HomeAssistant, caplog
+) -> None:
     coord = _consumption(hass)
     h0, h1 = datetime(2026, 10, 1, 0, tzinfo=UTC), datetime(2026, 10, 1, 1, tzinfo=UTC)
     readings = [
@@ -411,16 +456,22 @@ async def test_write_statistics_sums_hourly_and_rounds(hass: HomeAssistant, capl
     ]
     sums = {"c": 10.0, "p": 5.0}
 
-    with caplog.at_level(logging.DEBUG, logger=energy.__name__), patch.object(
-        energy, "async_add_external_statistics"
-    ) as add:
+    with (
+        caplog.at_level(logging.DEBUG, logger=energy.__name__),
+        patch.object(energy, "async_add_external_statistics") as add,
+    ):
         coord._write_statistics("gas", readings, sums, "c", "p")
 
-    assert "Imported 2 hours of E.ON Next gas readings from 2026-10-01 00:00:00+00:00" in caplog.messages
+    assert (
+        "Imported 2 hours of E.ON Next gas readings from 2026-10-01 00:00:00+00:00"
+        in caplog.messages
+    )
 
     (kwh_call, cost_call) = add.call_args_list
     assert kwh_call.args[0] is hass
-    assert kwh_call.args[1] == _metadata("c", "E.ON Next Gas Consumption", UnitOfEnergy.KILO_WATT_HOUR, "energy")
+    assert kwh_call.args[1] == _metadata(
+        "c", "E.ON Next Gas Consumption", UnitOfEnergy.KILO_WATT_HOUR, "energy"
+    )
     assert kwh_call.args[2] == [
         {"start": h0, "state": 0.247, "sum": 10.247},
         {"start": h1, "state": 0.123, "sum": 10.37},
@@ -429,7 +480,11 @@ async def test_write_statistics_sums_hourly_and_rounds(hass: HomeAssistant, capl
     assert cost_call.args[1] == _metadata("p", "E.ON Next Gas Cost", "GBP", None)
     assert cost_call.args[2] == [
         {"start": h0, "state": 0.0247, "sum": 5.0247},
-        {"start": h1, "state": 0.0, "sum": 5.0247},  # no cost for this hour adds nothing
+        {
+            "start": h1,
+            "state": 0.0,
+            "sum": 5.0247,
+        },  # no cost for this hour adds nothing
     ]
     assert sums == {"c": pytest.approx(10.3703701), "p": pytest.approx(5.0246912)}
 
@@ -461,16 +516,24 @@ def _page(nodes, has_next=False, cursor=None) -> dict:
     }
 
 
-async def test_query_measurements_follows_pages_and_sends_the_right_variables(hass: HomeAssistant) -> None:
+async def test_query_measurements_follows_pages_and_sends_the_right_variables(
+    hass: HomeAssistant,
+) -> None:
     start, end = T0, T0 + timedelta(days=1)
     n = [_node(T0 + timedelta(minutes=30 * i)) for i in range(4)]
     n_bad = {**_node(T0), "value": None}
-    ev = _ev(side_effect=_pages(_page([*n[:2], n_bad], True, "c1"), _page(n[2:3], True, "c2"), _page(n[3:])))
+    ev = _ev(
+        side_effect=_pages(
+            _page([*n[:2], n_bad], True, "c1"), _page(n[2:3], True, "c2"), _page(n[3:])
+        )
+    )
     coord = _consumption(hass, ev)
 
     readings = await coord._async_query_measurements("42", "gas", start, end, 50)
 
-    assert [r.start for r in readings] == [T0 + timedelta(minutes=30 * i) for i in range(4)]
+    assert [r.start for r in readings] == [
+        T0 + timedelta(minutes=30 * i) for i in range(4)
+    ]
     base = {
         "propertyId": "42",
         "startAt": start.isoformat(),
@@ -485,15 +548,25 @@ async def test_query_measurements_follows_pages_and_sends_the_right_variables(ha
     ]
 
 
-async def test_query_measurements_uses_the_electricity_filter_for_electricity(hass: HomeAssistant) -> None:
+async def test_query_measurements_uses_the_electricity_filter_for_electricity(
+    hass: HomeAssistant,
+) -> None:
     ev = _ev(side_effect=_pages(_page([])))
-    await _consumption(hass, ev)._async_query_measurements("42", "electricity", T0, T0, 5)
-    assert ev.async_graphql_query.await_args.args[1]["filters"] == [MEASUREMENT_FILTERS["electricity"]]
+    await _consumption(hass, ev)._async_query_measurements(
+        "42", "electricity", T0, T0, 5
+    )
+    assert ev.async_graphql_query.await_args.args[1]["filters"] == [
+        MEASUREMENT_FILTERS["electricity"]
+    ]
 
 
-async def test_query_measurements_with_limit_one_never_pages(hass: HomeAssistant) -> None:
+async def test_query_measurements_with_limit_one_never_pages(
+    hass: HomeAssistant,
+) -> None:
     ev = _ev(side_effect=_pages(_page([_node(T0)], True, "more")))
-    readings = await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 1)
+    readings = await _consumption(hass, ev)._async_query_measurements(
+        "42", "gas", T0, T0, 1
+    )
     assert len(readings) == 1
 
 
@@ -505,15 +578,24 @@ async def test_query_measurements_stops_unless_there_is_a_next_page_and_a_cursor
     hass: HomeAssistant, has_next, cursor
 ) -> None:
     ev = _ev(side_effect=_pages(_page([_node(T0)], has_next, cursor)))
-    readings = await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+    readings = await _consumption(hass, ev)._async_query_measurements(
+        "42", "gas", T0, T0, 50
+    )
     assert len(readings) == 1
     assert ev.async_graphql_query.await_count == 1
 
 
-@pytest.mark.parametrize("response", [{}, {"property": None}, {"property": {"measurements": None}}])
-async def test_query_measurements_tolerates_missing_data(hass: HomeAssistant, response) -> None:
+@pytest.mark.parametrize(
+    "response", [{}, {"property": None}, {"property": {"measurements": None}}]
+)
+async def test_query_measurements_tolerates_missing_data(
+    hass: HomeAssistant, response
+) -> None:
     ev = _ev(response)
-    assert await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50) == []
+    assert (
+        await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+        == []
+    )
 
 
 # ── _async_query_split_on_timeout ──────────────────────────────────────────────
@@ -523,7 +605,9 @@ def _hours(n: float) -> timedelta:
     return timedelta(hours=n)
 
 
-async def test_a_timed_out_query_is_halved_until_it_fits(hass: HomeAssistant, sleeps, caplog) -> None:
+async def test_a_timed_out_query_is_halved_until_it_fits(
+    hass: HomeAssistant, sleeps, caplog
+) -> None:
     coord = _consumption(hass)
     calls = []
 
@@ -556,7 +640,9 @@ async def test_a_timed_out_query_is_halved_until_it_fits(hass: HomeAssistant, sl
     assert sleeps == [2, 2, 1, 1, 2, 1]
 
 
-async def test_a_range_is_split_down_to_exactly_the_minimum_size(hass: HomeAssistant, sleeps) -> None:
+async def test_a_range_is_split_down_to_exactly_the_minimum_size(
+    hass: HomeAssistant, sleeps
+) -> None:
     """12h halves into 6h (the minimum), but a 6h range is not split further."""
     coord = _consumption(hass)
     calls = []
@@ -578,7 +664,9 @@ async def test_a_range_is_split_down_to_exactly_the_minimum_size(hass: HomeAssis
     assert coord._async_query_measurements.await_count == 1
 
 
-@pytest.mark.parametrize("error", [UpdateFailed("bad request"), _timeout(400), _timeout(500)])
+@pytest.mark.parametrize(
+    "error", [UpdateFailed("bad request"), _timeout(400), _timeout(500)]
+)
 async def test_other_errors_are_not_retried(hass: HomeAssistant, sleeps, error) -> None:
     coord = _consumption(hass)
     coord._async_query_measurements = AsyncMock(side_effect=error)
@@ -591,7 +679,9 @@ async def test_other_errors_are_not_retried(hass: HomeAssistant, sleeps, error) 
 # ── _async_find_first_reading ──────────────────────────────────────────────────
 
 
-async def test_first_reading_search_walks_windows_oldest_first(hass: HomeAssistant, sleeps) -> None:
+async def test_first_reading_search_walks_windows_oldest_first(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     end = T0 + timedelta(days=75)
     calls = []
@@ -613,7 +703,9 @@ async def test_first_reading_search_walks_windows_oldest_first(hass: HomeAssista
     assert sleeps == [1, 1]  # a pause between empty windows, none once found
 
 
-async def test_first_reading_search_returns_none_when_nothing_is_there(hass: HomeAssistant, sleeps) -> None:
+async def test_first_reading_search_returns_none_when_nothing_is_there(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     calls = []
 
@@ -653,13 +745,21 @@ async def test_first_reading_search_shrinks_its_window_after_a_timeout(
         "E.ON Next timed out looking for the first gas reading; searching 15 days, 0:00:00 at a time instead"
     )
     # 720h -> 360h -> 180h all time out at the same start, then 90h works and stays 90h
-    assert calls[:3] == [(T0, T0 + _hours(720)), (T0, T0 + _hours(360)), (T0, T0 + _hours(180))]
-    windows = [(T0 + _hours(90 * i), min(T0 + _hours(90 * (i + 1)), end)) for i in range(11)]
+    assert calls[:3] == [
+        (T0, T0 + _hours(720)),
+        (T0, T0 + _hours(360)),
+        (T0, T0 + _hours(180)),
+    ]
+    windows = [
+        (T0 + _hours(90 * i), min(T0 + _hours(90 * (i + 1)), end)) for i in range(11)
+    ]
     assert calls[3:] == [(T0, T0 + _hours(90)), *windows[1:]]
     assert sleeps[:3] == [2, 2, 2]
 
 
-async def test_first_reading_search_gives_up_below_the_minimum_window(hass: HomeAssistant, sleeps) -> None:
+async def test_first_reading_search_gives_up_below_the_minimum_window(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     sizes = []
 
@@ -671,13 +771,17 @@ async def test_first_reading_search_gives_up_below_the_minimum_window(hass: Home
     coord._async_query_measurements = fake_query
     with patch.object(energy, "MEASUREMENTS_MIN_SPLIT_HOURS", 11):
         with pytest.raises(UpdateFailed):
-            await coord._async_find_first_reading("42", "gas", T0, T0 + timedelta(days=60))
+            await coord._async_find_first_reading(
+                "42", "gas", T0, T0 + timedelta(days=60)
+            )
 
     # 22h would halve to exactly the 11h minimum, so it still shrinks; 11h cannot
     assert sizes == [_hours(h) for h in (720, 360, 180, 90, 45, 22, 11)]
 
 
-async def test_first_reading_search_does_not_retry_other_errors(hass: HomeAssistant, sleeps) -> None:
+async def test_first_reading_search_does_not_retry_other_errors(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     coord._async_query_measurements = AsyncMock(side_effect=UpdateFailed("bad"))
     with pytest.raises(UpdateFailed):
@@ -689,7 +793,9 @@ async def test_first_reading_search_does_not_retry_other_errors(hass: HomeAssist
 # ── _async_refetch_by_day ──────────────────────────────────────────────────────
 
 
-async def test_refetch_by_day_queries_one_day_at_a_time(hass: HomeAssistant, sleeps) -> None:
+async def test_refetch_by_day_queries_one_day_at_a_time(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     calls = []
 
@@ -721,7 +827,10 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
 ) -> None:
     coord = _consumption(hass, property_ids=("A", "B"))
     end = T0 + timedelta(days=15, hours=3)
-    firsts = {"A": T0 + timedelta(days=14), "B": T0}  # A starts exactly where week 2 ends
+    firsts = {
+        "A": T0 + timedelta(days=14),
+        "B": T0,
+    }  # A starts exactly where week 2 ends
     seen = []
 
     async def fake_first(property_id, fuel, start, window_end):
@@ -733,7 +842,9 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
         _guard(seen)
         kwh = {"A": 10.0, "B": 1.0}[property_id]
         # B has no costs in the last chunk, so that chunk is fetched again by day
-        cost = None if (property_id == "B" and start >= T0 + timedelta(days=14)) else 0.1
+        cost = (
+            None if (property_id == "B" and start >= T0 + timedelta(days=14)) else 0.1
+        )
         return [_reading(start, kwh, cost)]
 
     async def fake_refetch(property_id, fuel, start, window_end):
@@ -751,7 +862,16 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
     assert [[r.kwh for r in readings] for _, readings in chunks] == [
         [1.0],  # week 1: only B
         [1.0],  # week 2: only B, because A's first reading is not before the week's end
-        [10.0, 5.0],  # last week: A, plus B's day-by-day refetch replacing its costless chunk
+        [
+            10.0,
+            5.0,
+        ],  # last week: A, plus B's day-by-day refetch replacing its costless chunk
+    ]
+    # Each reading says which property it is for, so days are tracked per property
+    assert [[r.property_id for r in readings] for _, readings in chunks] == [
+        ["B"],
+        ["B"],
+        ["A", "B"],
     ]
     assert seen == [
         ("first", "A", "gas", T0, end),
@@ -765,9 +885,13 @@ async def test_iter_readings_chunks_by_week_and_only_asks_properties_that_have_s
     assert sleeps == [1, 1]  # between chunks, but not after the last one
 
 
-async def test_iter_readings_starts_at_the_first_reading_on_a_whole_hour(hass: HomeAssistant, sleeps) -> None:
+async def test_iter_readings_starts_at_the_first_reading_on_a_whole_hour(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
-    coord._async_find_first_reading = AsyncMock(return_value=T0 + timedelta(days=100, hours=5, minutes=30))
+    coord._async_find_first_reading = AsyncMock(
+        return_value=T0 + timedelta(days=100, hours=5, minutes=30)
+    )
     split_calls = []
 
     async def split(*args):
@@ -786,12 +910,17 @@ async def test_iter_readings_starts_at_the_first_reading_on_a_whole_hour(hass: H
     assert chunks == [(end, [])]
 
 
-async def test_iter_readings_yields_nothing_when_no_property_has_readings(hass: HomeAssistant, sleeps) -> None:
+async def test_iter_readings_yields_nothing_when_no_property_has_readings(
+    hass: HomeAssistant, sleeps
+) -> None:
     coord = _consumption(hass)
     coord._async_find_first_reading = AsyncMock(return_value=None)
     coord._async_query_split_on_timeout = AsyncMock()
 
-    assert [item async for item in coord._async_iter_readings("gas", T0, T0 + timedelta(days=9))] == []
+    assert [
+        item
+        async for item in coord._async_iter_readings("gas", T0, T0 + timedelta(days=9))
+    ] == []
     coord._async_query_split_on_timeout.assert_not_awaited()
 
 
@@ -823,7 +952,10 @@ async def _refresh(hass: HomeAssistant, data, fake: FakeKraken) -> None:
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_first_import_looks_back_730_days_from_midnight(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     freezer.move_to("2026-11-03T21:47:13+00:00")
     fake = RecordingKraken()
@@ -832,12 +964,18 @@ async def test_first_import_looks_back_730_days_from_midnight(
     # The very first probe starts exactly 730 days back, at midnight
     assert fake.variables[0]["startAt"] == "2024-11-03T00:00:00+00:00"
     assert fake.variables[0]["first"] == 1
-    assert fake.variables[0]["endAt"] == "2024-12-03T00:00:00+00:00"  # one 30-day probe window
+    assert (
+        fake.variables[0]["endAt"] == "2024-12-03T00:00:00+00:00"
+    )  # one 30-day probe window
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_import_warns_how_many_half_hours_had_no_cost(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory, caplog
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    caplog,
 ) -> None:
     freezer.move_to("2026-11-03T21:00:00+00:00")
     fake = FakeKraken()
@@ -863,11 +1001,16 @@ async def test_import_warns_how_many_half_hours_had_no_cost(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_an_import_with_nothing_new_keeps_the_previous_data_up_to_date_sensor(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     freezer.move_to("2026-11-03T21:00:00+00:00")
     fake = FakeKraken()
-    fake.readings["electricity"] = _half_hours(datetime(2026, 10, 7, tzinfo=UTC), 48 * 10, 0.25, 24.355)
+    fake.readings["electricity"] = _half_hours(
+        datetime(2026, 10, 7, tzinfo=UTC), 48 * 10, 0.25, 24.355
+    )
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
     data = hass.data[DOMAIN][entry.entry_id]
@@ -895,7 +1038,12 @@ async def test_sums_before_asks_for_each_statistics_hourly_sum_over_the_previous
 ) -> None:
     coord = _consumption(hass)
     when = T0 + timedelta(days=60)
-    rows = {"c": [{"sum": 4.0}, {"sum": 7.5}], "p": [{"sum": None}], "g": [{"sum": 0}], "none": []}
+    rows = {
+        "c": [{"sum": 4.0}, {"sum": 7.5}],
+        "p": [{"sum": None}],
+        "g": [{"sum": 0}],
+        "none": [],
+    }
     instance, job = _instance(rows)
 
     with patch.object(energy, "get_instance", return_value=instance):
@@ -930,21 +1078,32 @@ COST_ID = statistic_id(ACCOUNT, "electricity", "cost")
 NOW = datetime(2026, 11, 3, 21, 47, 13, 654321, tzinfo=UTC)
 
 
-async def test_a_first_import_backfills_from_midnight_730_days_ago(hass: HomeAssistant, caplog) -> None:
+async def test_a_first_import_backfills_from_midnight_730_days_ago(
+    hass: HomeAssistant, caplog
+) -> None:
     coord = _consumption(hass)
     coord._async_iter_readings = _batches()
     coord._async_sums_before = AsyncMock()
     instance, job = _instance({})
 
-    with caplog.at_level(logging.INFO, logger=energy.__name__), patch.object(
-        energy, "get_instance", return_value=instance
-    ), patch.object(energy.dt_util, "utcnow", return_value=NOW):
+    with (
+        caplog.at_level(logging.INFO, logger=energy.__name__),
+        patch.object(energy, "get_instance", return_value=instance),
+        patch.object(energy.dt_util, "utcnow", return_value=NOW),
+    ):
         assert await coord._async_import_fuel("electricity", False) is None
 
-    job.assert_awaited_once_with(energy.get_last_statistics, hass, 1, CONSUMPTION_ID, True, {"sum"})
-    coord._async_iter_readings.assert_called_once_with("electricity", datetime(2024, 11, 3, tzinfo=UTC), NOW)
+    job.assert_awaited_once_with(
+        energy.get_last_statistics, hass, 1, CONSUMPTION_ID, True, {"sum"}
+    )
+    coord._async_iter_readings.assert_called_once_with(
+        "electricity", datetime(2024, 11, 3, tzinfo=UTC), NOW
+    )
     coord._async_sums_before.assert_not_awaited()
-    assert "Backfilling E.ON Next electricity readings; this can take a minute" in caplog.messages
+    assert (
+        "Backfilling E.ON Next electricity readings; this can take a minute"
+        in caplog.messages
+    )
 
 
 async def test_a_later_import_overlaps_the_last_statistic_and_continues_its_sums(
@@ -957,37 +1116,53 @@ async def test_a_later_import_overlaps_the_last_statistic_and_continues_its_sums
         (T0 + timedelta(days=7), [_reading(late_end - timedelta(minutes=30))]),
         (T0 + timedelta(days=14), [_reading(early_end - timedelta(minutes=30))]),
     )
-    coord._async_sums_before = AsyncMock(return_value={CONSUMPTION_ID: 100.0, COST_ID: 20.0})
+    coord._async_sums_before = AsyncMock(
+        return_value={CONSUMPTION_ID: 100.0, COST_ID: 20.0}
+    )
     written = []
-    coord._write_statistics = MagicMock(side_effect=lambda *args: written.append(dict(args[2])))
+    coord._write_statistics = MagicMock(
+        side_effect=lambda *args: written.append(dict(args[2]))
+    )
     instance, _job = _instance({CONSUMPTION_ID: [{"start": T0.timestamp()}]})
 
-    with patch.object(energy, "get_instance", return_value=instance), patch.object(
-        energy.dt_util, "utcnow", return_value=NOW
+    with (
+        patch.object(energy, "get_instance", return_value=instance),
+        patch.object(energy.dt_util, "utcnow", return_value=NOW),
     ):
         latest = await coord._async_import_fuel("electricity", False)
 
     fetch_from = T0 - timedelta(days=3)
-    coord._async_sums_before.assert_awaited_once_with(fetch_from, {CONSUMPTION_ID, COST_ID})
+    coord._async_sums_before.assert_awaited_once_with(
+        fetch_from, {CONSUMPTION_ID, COST_ID}
+    )
     coord._async_iter_readings.assert_called_once_with("electricity", fetch_from, NOW)
     assert written == [{CONSUMPTION_ID: 100.0, COST_ID: 20.0}] * 2
     assert latest == late_end  # the latest end, even if a later batch ends earlier
 
 
-async def test_a_resumed_full_import_continues_from_its_saved_progress(hass: HomeAssistant, caplog) -> None:
-    entry = _entry(hass, **{CONF_BACKFILL_PROGRESS: {"electricity": "2026-10-14T00:00:00+00:00"}})
+async def test_a_resumed_full_import_continues_from_its_saved_progress(
+    hass: HomeAssistant, caplog
+) -> None:
+    entry = _entry(
+        hass, **{CONF_BACKFILL_PROGRESS: {"electricity": "2026-10-14T00:00:00+00:00"}}
+    )
     coord = _consumption(hass, entry=entry)
     coord._async_iter_readings = _batches()
     coord._async_sums_before = AsyncMock(return_value={})
     instance, job = _instance({})
 
-    with caplog.at_level(logging.INFO, logger=energy.__name__), patch.object(
-        energy, "get_instance", return_value=instance
-    ), patch.object(energy.dt_util, "utcnow", return_value=NOW):
+    with (
+        caplog.at_level(logging.INFO, logger=energy.__name__),
+        patch.object(energy, "get_instance", return_value=instance),
+        patch.object(energy.dt_util, "utcnow", return_value=NOW),
+    ):
         await coord._async_import_fuel("electricity", True)
 
     resume = datetime(2026, 10, 14, tzinfo=UTC)
     coord._async_sums_before.assert_awaited_once_with(resume, {CONSUMPTION_ID, COST_ID})
     coord._async_iter_readings.assert_called_once_with("electricity", resume, NOW)
     job.assert_not_awaited()  # it did not go looking for the last statistic
-    assert "Resuming E.ON Next electricity backfill from 2026-10-14 00:00:00+00:00" in caplog.messages
+    assert (
+        "Resuming E.ON Next electricity backfill from 2026-10-14 00:00:00+00:00"
+        in caplog.messages
+    )

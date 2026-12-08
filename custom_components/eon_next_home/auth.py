@@ -1,4 +1,5 @@
 """Kraken API-key authentication for E.ON Next Home."""
+
 from __future__ import annotations
 
 import logging
@@ -69,7 +70,11 @@ def set_cookie_names(headers: Any) -> list[str]:
     Names only: cookie values can identify a session, so they are never logged.
     """
     return [
-        cookie.split("=", 1)[0].strip() for cookie in headers.getall("Set-Cookie", [])  # pragma: no mutate: lookup is case-insensitive and [0] ignores maxsplit
+        cookie.split("=", 1)[0].strip()  # pragma: no mutate: [0] ignores maxsplit
+        for cookie in headers.getall(
+            "Set-Cookie",  # pragma: no mutate: lookup is case-insensitive
+            [],
+        )
     ]
 
 
@@ -78,7 +83,11 @@ def is_edge_block(status: int, headers: Any) -> bool:
 
     Kraken answers errors with JSON; a CloudFront/WAF block is an HTML page.
     """
-    return status == 403 and "json" not in headers.get("Content-Type", "").lower()
+    content_type = headers.get(
+        "Content-Type",
+        "",  # pragma: no mutate: "" and "XXXX" both lack "json"
+    )
+    return status == 403 and "json" not in content_type.lower()
 
 
 @asynccontextmanager
@@ -113,7 +122,8 @@ async def async_post(
                 {
                     name: response.headers[name]
                     for name in _DIAGNOSTIC_HEADERS
-                    if name.startswith(("X-Amz-Cf", "X-Cache")) and name in response.headers
+                    if name.startswith(("X-Amz-Cf", "X-Cache"))
+                    and name in response.headers
                 },
                 cookies,
             )
@@ -212,7 +222,10 @@ async def async_get_account_numbers(
     async with async_post(
         session,
         json={"query": QUERY_ACCOUNTS},
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
     ) as response:
         await async_check_response(response, "account lookup")
         result: dict[str, Any] = await response.json()

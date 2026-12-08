@@ -11,6 +11,12 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
+# Set on entries made before 1.6 (by the minor-version migration): the device
+# keeps taking its name from the car E.ON is linked to, as it always did, so
+# nothing is renamed. New entries name the device DEVICE_NAME instead, which
+# doesn't change when E.ON is linked to another car
+CONF_NAME_DEVICE_AFTER_VEHICLE = "name_device_after_vehicle"
+DEVICE_NAME = "E.ON Next"
 CONF_STATISTICS_VERSION = "statistics_version"
 # Per fuel, how far a full re-import has got, so a failed one resumes there
 CONF_BACKFILL_PROGRESS = "backfill_progress"
@@ -18,13 +24,17 @@ CONF_BACKFILL_PROGRESS = "backfill_progress"
 # Polling interval — configurable via the integration's options flow
 CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
-MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
+MIN_SCAN_INTERVAL = 2  # hard floor — below this risks rate-limiting
 
 # Adaptive polling (opt-in): poll every MIN_SCAN_INTERVAL minutes for a short
 # while after the car is plugged in or unplugged or E.ON changes its plan (when
 # E.ON is working out what to do); the scan interval the rest of the time
 CONF_ADAPTIVE_POLLING = "adaptive_polling"
-ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
+ADAPTIVE_BUSY_MINUTES = 15  # how long the faster polling lasts after a change
+
+# Smart Charge No Plan: how long a plugged-in car below its target may go
+# without a plan before it counts (E.ON usually plans within a few minutes)
+NO_PLAN_GRACE_MINUTES = 15
 
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
@@ -58,7 +68,11 @@ _EV_DEVICE_FIELDS = """
     id
     name
     deviceType
-    status { current currentState isSuspended }
+    status {
+      current currentState isSuspended
+      ... on SmartFlexVehicleStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }
+      ... on SmartFlexChargePointStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }
+    }
     preferences { schedules { dayOfWeek time max } }
     alerts { message publishedAt }
     reAuthenticationState { isEligible }
@@ -90,7 +104,10 @@ _DISPATCH_FIELDS = """
 """
 
 QUERY_EV_DATA = (
-    "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + _OCPP_FIELDS + "}"
+    "query GetEVData($accountNumber: String!) {"
+    + _EV_DEVICE_FIELDS
+    + _OCPP_FIELDS
+    + "}"
 )
 
 QUERY_EV_DATA_WITH_DISPATCHES = (
@@ -102,7 +119,9 @@ QUERY_EV_DATA_WITH_DISPATCHES = (
 )
 
 # The same two without ocppConnection, used once E.ON rejects that field
-QUERY_EV_DATA_NO_OCPP = "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + "}"
+QUERY_EV_DATA_NO_OCPP = (
+    "query GetEVData($accountNumber: String!) {" + _EV_DEVICE_FIELDS + "}"
+)
 
 QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP = (
     "query GetEVDataAndDispatches($accountNumber: String!, $deviceId: String!) {"
@@ -115,7 +134,11 @@ QUERY_DISPATCHES = "query GetDispatches($deviceId: String!) {" + _DISPATCH_FIELD
 
 # flexPlannedDispatches.type -> the meta.source values plannedDispatches used, which
 # the boost switch and the slot attributes report
-DISPATCH_TYPE_SOURCES = {"SMART": "smart-charge", "BOOST": "bump-charge", "TEST": "test-charge"}
+DISPATCH_TYPE_SOURCES = {
+    "SMART": "smart-charge",
+    "BOOST": "bump-charge",
+    "TEST": "test-charge",
+}
 
 WEEKDAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")
 WEEKEND = ("SATURDAY", "SUNDAY")
@@ -123,6 +146,9 @@ WEEKEND = ("SATURDAY", "SUNDAY")
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
 TARIFF_SCAN_INTERVAL = 60  # minutes
+# Raise a repair this long before a fixed-term tariff ends, unless E.ON already
+# holds a follow-on agreement for that fuel
+TARIFF_ENDING_WARNING_DAYS = 42
 # Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
 # (each HA start also runs an import).
 CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
@@ -149,6 +175,12 @@ GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 
 # After a failed import, try again this soon instead of waiting a whole day
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
+
+# Readings normally arrive up to 2 days late and are imported once a day, so
+# "readings up to" can be nearly 72 hours old on a normal day. Past this,
+# a whole day is overdue and the "Readings Stale" binary sensor turns on (a
+# smart meter, DCC or consent problem, or the import failing)
+READINGS_STALE_HOURS = 96
 
 # Bump to make every install re-import its full history once (e.g. after a
 # fix to how readings are fetched).
@@ -180,6 +212,15 @@ query GetTariffs($accountNumber: String!) {{
       validFrom
       validTo
       tariff {{ {_TARIFF_FIELDS} unitRate }}
+    }}
+    allElectricityAgreements: electricityAgreements {{
+      validFrom
+      isRevoked
+      tariff {{ ... on TariffType {{ isExport }} }}
+    }}
+    allGasAgreements: gasAgreements {{
+      validFrom
+      isRevoked
     }}
   }}
 }}
@@ -286,3 +327,4 @@ SMART_CONTROL_READY_STATES = frozenset(
 VEHICLE_LINK_BROKEN_STATES = frozenset({"AUTHENTICATION_FAILED", "LOST_CONNECTION"})
 
 ISSUE_VEHICLE_LINK = "vehicle_link_problem"
+ISSUE_TARIFF_ENDING = "tariff_ending"

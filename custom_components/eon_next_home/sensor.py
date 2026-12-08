@@ -1,32 +1,38 @@
 """Sensor entities for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .account import EonNextAccountCoordinator
+from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, DOMAIN
+from .coordinator import EonNextEVCoordinator, _ev_device, _reading
 from .energy import (
     CURRENCY,
+    DayTotal,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
+    FuelTariff,
 )
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
@@ -81,6 +87,15 @@ def _device_state_attrs(data: dict) -> dict[str, Any]:
     return {"suspended": (_ev_device(data).get("status") or {}).get("isSuspended")}
 
 
+def _ev_status(data: dict) -> dict:
+    return _ev_device(data).get("status") or {}
+
+
+def _reading_at(data: dict) -> str | None:
+    """When the car's charge was read: E.ON's figure can be hours old."""
+    return (_ev_status(data).get("stateOfCharge") or {}).get("timestamp")
+
+
 SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
     # ── Live status ──────────────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -105,6 +120,25 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:car-electric",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _ev_device(d).get("name"),
+    ),
+    # ── Car battery ───────────────────────────────────────────────────────────
+    EonNextEVSensorDescription(
+        key="battery_level",
+        name="Battery Level",
+        native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=lambda d: _reading(_ev_status(d).get("stateOfCharge")),
+        attrs_fn=lambda d: {"reading_at": _reading_at(d)},
+    ),
+    EonNextEVSensorDescription(
+        key="battery_level_read_at",
+        name="Battery Level Read At",
+        icon="mdi:battery-clock-outline",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: datetime.fromisoformat(_reading_at(d)),
     ),
     # ── Next planned dispatch ─────────────────────────────────────────────────
     EonNextEVSensorDescription(
@@ -190,12 +224,22 @@ async def async_setup_entry(
         entities += [
             EonNextRateSensor(data.tariffs, fuel),
             EonNextStandingChargeSensor(data.tariffs, fuel),
+            EonNextTariffEndsSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
+            EonNextPreviousDayConsumptionSensor(data.consumption, fuel),
+            EonNextPreviousDayCostSensor(data.consumption, fuel),
+        ]
+    if data.account is not None:
+        entities += [
+            EonNextAccountSensor(data.account, data.tariffs.device_info, description)
+            for description in ACCOUNT_SENSOR_DESCRIPTIONS
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.off_peak_rate is not None:
         # Only with a cheaper rate to fall back on, like Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
+    if electricity and data.ev.has_ev:
+        entities.append(EonNextPlannedCostSensor(data.tariffs, data.ev))
     if data.meter_info is not None:
         fuels = meter_fuels(data.meter_info, data.consumption.fuels)
         for fuel in fuels:
@@ -283,14 +327,22 @@ class EonNextRateSensor(EonNextTariffEntity, SensorEntity):
         }
         if tariff.windows:
             current = tariff.window_at(now)
-            later = [w for w in tariff.upcoming(now) if w.start >= (current.end if current else now)]
+            later = [
+                w
+                for w in tariff.upcoming(now)
+                if w.start >= (current.end if current else now)
+            ]
             attrs.update(
                 {
                     "current_rate_ends": current.end.isoformat() if current else None,
                     "next_rate": later[0].rate if later else None,
                     "off_peak_rate": tariff.off_peak_rate,
                     "rates": [
-                        {"start": w.start.isoformat(), "end": w.end.isoformat(), "rate": w.rate}
+                        {
+                            "start": w.start.isoformat(),
+                            "end": w.end.isoformat(),
+                            "rate": w.rate,
+                        }
                         for w in tariff.upcoming(now)
                     ],
                 }
@@ -316,7 +368,40 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
         return self.tariff.standing_charge if self.tariff else None
 
 
-class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity):
+class EonNextTariffEndsSensor(EonNextTariffEntity, SensorEntity):
+    """When the fuel's tariff agreement ends (unknown for an open-ended tariff).
+
+    Attribute renewed: E.ON already holds a follow-on agreement.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:calendar-end"
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "tariff_ends")
+        self._attr_name = "Tariff Ends"
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return when the agreement ends."""
+        return self.tariff.ends if self.tariff else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The tariff's name, its last day, and whether a follow-on agreement exists."""
+        tariff = self.tariff
+        last_day = tariff.last_day if tariff else None
+        return {
+            "tariff": tariff.display_name if tariff else None,
+            "last_day": last_day.isoformat() if last_day else None,
+            "renewed": tariff.renewed if tariff else None,
+        }
+
+
+class EonNextDataUpToSensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity
+):
     """The end of the latest half-hour E.ON Next has supplied a reading for."""
 
     _attr_attribution = ATTRIBUTION
@@ -413,11 +498,115 @@ class EonNextReadingFrequencySensor(EonNextMeterEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         """Return the frequency, lower-cased."""
-        frequency = self.coordinator.data.reading_frequency if self.coordinator.data else None
+        frequency = (
+            self.coordinator.data.reading_frequency if self.coordinator.data else None
+        )
         return frequency.lower() if frequency else None
 
 
-class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
+class _EonNextPreviousDaySensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], RestoreSensor
+):
+    """Base for a total over the latest whole day E.ON Next has readings for.
+
+    Readings arrive 1-2 days late, so this is usually yesterday or the day
+    before: the `date` attribute says which. The import runs in the
+    background after a restart, so until it finishes the sensor shows the
+    value and day it had before.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _restored_attrs = ("date", "start", "end")
+
+    def __init__(
+        self, coordinator: EonNextConsumptionCoordinator, fuel: str, kind: str
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"Previous Day {kind.capitalize()}"
+        self._attr_unique_id = (
+            f"{coordinator.account_number}_{fuel}_previous_day_{kind}"
+        )
+        self._attr_device_info = coordinator.meter_device_info(fuel)
+        self._restored_value: float | None = None
+        self._restored: dict[str, Any] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Bring back the last value until the first import since starting finishes."""
+        await super().async_added_to_hass()
+        state = await self.async_get_last_state()
+        data = await self.async_get_last_sensor_data()
+        if state is None or data is None or "date" not in state.attributes:
+            return
+        self._restored_value = data.native_value
+        self._restored = {k: state.attributes.get(k) for k in self._restored_attrs}
+
+    @property
+    def day(self) -> DayTotal | None:
+        """The latest whole day of readings for this fuel."""
+        return self.coordinator.previous_day.get(self.fuel)
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the day's total, or the restored one until there is one."""
+        day = self.day
+        return self._restored_value if day is None else self._value(day)
+
+    def _value(self, day: DayTotal) -> float | None:
+        raise NotImplementedError
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Which day the total is for."""
+        day = self.day
+        if day is None:
+            return self._restored
+        return {
+            "date": day.day.isoformat(),
+            "start": day.start.isoformat(),
+            "end": day.end.isoformat(),
+        }
+
+
+class EonNextPreviousDayConsumptionSensor(_EonNextPreviousDaySensor):
+    """kWh used on the latest whole day of readings."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "consumption")
+        self._attr_icon = "mdi:meter-gas" if fuel == "gas" else "mdi:meter-electric"
+
+    def _value(self, day: DayTotal) -> float | None:
+        """Return the day's consumption."""
+        return round(day.kwh, 3)
+
+
+class EonNextPreviousDayCostSensor(_EonNextPreviousDaySensor):
+    """What E.ON Next charged for the latest whole day, excluding the standing charge."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_icon = "mdi:cash"
+    _attr_native_unit_of_measurement = CURRENCY
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "cost")
+
+    def _value(self, day: DayTotal) -> float | None:
+        """Return the day's cost, or None if E.ON Next didn't cost every half-hour."""
+        return None if day.cost is None else round(day.cost, 4)
+
+
+class _EonNextHistorySensor(
+    CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity
+):
     """Base for sensors fed by the charging history coordinator (EV device)."""
 
     _attr_attribution = ATTRIBUTION
@@ -458,7 +647,10 @@ class EonNextLastSessionSensor(_EonNextHistorySensor):
 
     def _latest(self) -> dict[str, Any]:
         sessions = self._sessions()
-        return next((s for s in sessions if s.get("energy_kwh")), sessions[0] if sessions else {})
+        return next(
+            (s for s in sessions if s.get("energy_kwh")),
+            sessions[0] if sessions else {},
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -503,7 +695,7 @@ class EonNextCharged24hSensor(_EonNextHistorySensor):
 class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     """The electricity rate the whole home is actually paying right now.
 
-    The same as Electricity Current Rate, except while one of E.ON's
+    The same as the electricity Current Rate, except while one of E.ON's
     smart-charging slots is running: then it's the off-peak rate, which E.ON
     charges for the whole home on Next Drive Smart. Use it to price usage.
     """
@@ -513,7 +705,9 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 4
 
-    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "effective_rate")
         self._attr_name = "Effective Rate"
@@ -532,3 +726,183 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+# ── Account ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, kw_only=True)
+class EonNextAccountSensorDescription(SensorEntityDescription):
+    """An account figure in pounds, read from the account coordinator's data."""
+
+    device_class: SensorDeviceClass | None = SensorDeviceClass.MONETARY
+    native_unit_of_measurement: str | None = CURRENCY
+    suggested_display_precision: int | None = 2
+    attr_keys: tuple[str, ...] = ()
+
+
+ACCOUNT_SENSOR_DESCRIPTIONS: tuple[EonNextAccountSensorDescription, ...] = (
+    EonNextAccountSensorDescription(
+        key="balance",
+        name="Account Balance",
+        icon="mdi:scale-balance",
+    ),
+    EonNextAccountSensorDescription(
+        key="projected_balance",
+        name="Projected Balance",
+        icon="mdi:chart-line",
+    ),
+    EonNextAccountSensorDescription(
+        key="payment",
+        name="Direct Debit",
+        icon="mdi:bank-transfer-out",
+        attr_keys=(
+            "payment_frequency",
+            "payment_every",
+            "payment_day",
+            "variable_payment",
+            "payment_holiday",
+            "suggested_payment",
+        ),
+    ),
+)
+
+
+class EonNextAccountSensor(CoordinatorEntity[EonNextAccountCoordinator], SensorEntity):
+    """A balance or payment figure from the account, in pounds.
+
+    Balances are positive in credit and negative in debit, as E.ON reports them.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    entity_description: EonNextAccountSensorDescription
+
+    def __init__(
+        self,
+        coordinator: EonNextAccountCoordinator,
+        device_info: Any,
+        description: EonNextAccountSensorDescription,
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.account_number}_{description.key}"
+        self._attr_device_info = device_info
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the figure in pounds."""
+        return (self.coordinator.data or {}).get(self.entity_description.key)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The payment schedule's details, for the direct debit."""
+        keys = self.entity_description.attr_keys
+        if not keys:
+            return None
+        data = self.coordinator.data or {}
+        return {key: data.get(key) for key in keys}
+
+
+class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
+    """What E.ON's planned charging will cost, at the rates it will be billed at.
+
+    Smart-charging slots are priced at the off-peak rate, which E.ON bills on
+    Next Drive Smart while one runs (as Effective Rate does); other
+    slots (boost, test) at the rate in force while they run. Only the car's
+    charge is priced, not the rest of the home. Unknown if any slot can't be
+    priced, rather than a total that leaves it out.
+    """
+
+    _attr_icon = "mdi:cash-clock"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, ev, "smart_charge_planned_cost")
+        self._attr_name = "Smart Charge Planned Cost"
+        # With the other Smart Charge sensors, on the car's device
+        self._attr_device_info = ev.device_info
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while either the tariff or the plan can't be read."""
+        return super().available and self._ev.last_update_success
+
+    def _slots(self) -> list[dict[str, Any]] | None:
+        tariff = self.tariff
+        if not tariff or self._ev.data is None:
+            return None
+        return [_priced(tariff, d) for d in _dispatches(self._ev.data)]
+
+    @property
+    def native_value(self) -> float | None:
+        """The planned slots' total cost; 0 with nothing planned."""
+        slots = self._slots()
+        if slots is None or any(s["cost"] is None for s in slots):
+            return None
+        return round(sum(s["cost"] for s in slots), 2)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Each slot with the rate it's priced at and its cost."""
+        return {"slots": self._slots() or []}
+
+
+def _priced(tariff: FuelTariff, dispatch: dict[str, Any]) -> dict[str, Any]:
+    """One planned slot with its rate (GBP/kWh) and cost (GBP), None if unknown."""
+    source = (dispatch.get("meta") or {}).get("source")
+    start = dt_util.parse_datetime(
+        dispatch.get("start") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    end = dt_util.parse_datetime(
+        dispatch.get("end") or ""
+    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    kwh = _slot_kwh(dispatch.get("delta"))
+    rate = None
+    if start and end and start.tzinfo and end.tzinfo:
+        if (
+            source == DISPATCH_TYPE_SOURCES["SMART"]
+            and tariff.off_peak_rate is not None
+        ):
+            rate = tariff.off_peak_rate
+        else:
+            rate = _average_rate(tariff, start, end)
+    return {
+        "start": dispatch.get("start"),
+        "end": dispatch.get("end"),
+        "energy_kwh": kwh,
+        "source": source,
+        "rate": rate,
+        "cost": round(kwh * rate, 2) if kwh is not None and rate is not None else None,
+    }
+
+
+def _average_rate(tariff: FuelTariff, start: datetime, end: datetime) -> float | None:
+    """The rate from start to end, weighted by time if it changes part-way.
+
+    Assumes the car charges at a steady rate through the slot. None if the
+    rate isn't known for any part of it.
+    """
+    if end <= start:
+        return tariff.rate_at(start)
+    cuts = sorted(
+        {
+            start,
+            end,
+            *(t for w in tariff.windows for t in (w.start, w.end) if start < t < end),
+        }  # pragma: no mutate: start and end are in the set anyway
+    )
+    total = 0.0
+    for a, b in pairwise(cuts):
+        rate = tariff.rate_at(a)
+        if rate is None:
+            return None
+        total += rate * (b - a).total_seconds()
+    # Rates are kept to 7 places, like the tariff's own
+    return round(total / (end - start).total_seconds(), 7)

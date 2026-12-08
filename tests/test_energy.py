@@ -1,4 +1,5 @@
 """Tests for the E.ON Next energy features (tariffs, rate entities, statistics import)."""
+
 from __future__ import annotations
 
 import time
@@ -43,10 +44,26 @@ TARIFFS = {
                     "standingCharge": 57.143,
                     "isExport": False,
                     "unitRates": [
-                        _rate("2026-11-03T00:00:00+00:00", "2026-11-03T06:00:00+00:00", 7.619),
-                        _rate("2026-11-03T06:00:00+00:00", "2026-11-04T00:00:00+00:00", 24.355),
-                        _rate("2026-11-04T00:00:00+00:00", "2026-11-04T06:00:00+00:00", 7.619),
-                        _rate("2026-11-04T06:00:00+00:00", "2026-11-05T00:00:00+00:00", 24.355),
+                        _rate(
+                            "2026-11-03T00:00:00+00:00",
+                            "2026-11-03T06:00:00+00:00",
+                            7.619,
+                        ),
+                        _rate(
+                            "2026-11-03T06:00:00+00:00",
+                            "2026-11-04T00:00:00+00:00",
+                            24.355,
+                        ),
+                        _rate(
+                            "2026-11-04T00:00:00+00:00",
+                            "2026-11-04T06:00:00+00:00",
+                            7.619,
+                        ),
+                        _rate(
+                            "2026-11-04T06:00:00+00:00",
+                            "2026-11-05T00:00:00+00:00",
+                            24.355,
+                        ),
                     ],
                 },
             }
@@ -77,7 +94,9 @@ EV_DATA = {
 }
 
 
-def _half_hours(start: datetime, count: int, kwh: float, pence_per_kwh: float) -> list[dict]:
+def _half_hours(
+    start: datetime, count: int, kwh: float, pence_per_kwh: float
+) -> list[dict]:
     rows = []
     for i in range(count):
         s = start + timedelta(minutes=30 * i)
@@ -88,13 +107,53 @@ def _half_hours(start: datetime, count: int, kwh: float, pence_per_kwh: float) -
                 "endAt": (s + timedelta(minutes=30)).isoformat(),
                 "metaData": {
                     "statistics": [
-                        {"type": "STANDING_CHARGE_COST", "costInclTax": {"estimatedAmount": "1.19048"}},
-                        {"type": "CONSUMPTION_COST", "costInclTax": {"estimatedAmount": f"{kwh * pence_per_kwh}"}},
+                        {
+                            "type": "STANDING_CHARGE_COST",
+                            "costInclTax": {"estimatedAmount": "1.19048"},
+                        },
+                        {
+                            "type": "CONSUMPTION_COST",
+                            "costInclTax": {
+                                "estimatedAmount": f"{kwh * pence_per_kwh}"
+                            },
+                        },
                     ]
                 },
             }
         )
     return rows
+
+
+# The account's balance and payments (account.py), in pence as Kraken gives them
+ACCOUNT_BALANCE = {
+    "account": {
+        "balanceDetails": {"amountAsMinorUnits": 12345},
+        "projectedBalance": -2500,
+        "shouldReviewPayments": False,
+        "canRenewTariff": True,
+        "paymentAdequacy": {
+            "suggestedDirectDebitAmount": 15000,
+            "targetBalance": 0,
+            "reviewedAt": "2026-11-20T09:00:00+00:00",
+        },
+        "paymentSchedules": {
+            "edges": [
+                {
+                    "node": {
+                        "scheduleType": "DIRECT_DEBIT",
+                        "reason": "GENERAL_ACCOUNT_PAYMENT",
+                        "paymentAmount": 14000,
+                        "paymentFrequency": "Monthly",
+                        "paymentFrequencyMultiplier": 1,
+                        "paymentDay": 15,
+                        "isVariablePaymentAmount": False,
+                        "isPaymentHoliday": False,
+                    }
+                }
+            ]
+        },
+    }
+}
 
 
 class FakeKraken:
@@ -112,13 +171,20 @@ class FakeKraken:
             return EV_DATA
         if "GetTariffs" in query:
             return TARIFFS
+        if "GetAccountBalance" in query:
+            return ACCOUNT_BALANCE
         if "GetMeasurements" in query:
             self.measurement_calls += 1
-            fuel = "electricity" if "electricityFilters" in variables["filters"][0] else "gas"
+            fuel = (
+                "electricity"
+                if "electricityFilters" in variables["filters"][0]
+                else "gas"
+            )
             start = dt_util.parse_datetime(variables["startAt"])
             end = dt_util.parse_datetime(variables["endAt"])
             rows = [
-                r for r in self.readings[fuel]
+                r
+                for r in self.readings[fuel]
                 if start <= dt_util.parse_datetime(r["startAt"]) < end
             ]
             if end - start > timedelta(days=1) and start < self.tariff_switch < end:
@@ -129,7 +195,8 @@ class FakeKraken:
                 cutoff = start + timedelta(days=8)
                 rows = [
                     {**r, "metaData": {"statistics": []}}
-                    if dt_util.parse_datetime(r["startAt"]) >= cutoff else r
+                    if dt_util.parse_datetime(r["startAt"]) >= cutoff
+                    else r
                     for r in rows
                 ]
             offset = int(variables["after"] or 0)
@@ -138,7 +205,10 @@ class FakeKraken:
             return {
                 "property": {
                     "measurements": {
-                        "pageInfo": {"hasNextPage": more, "endCursor": str(offset + len(page)) if more else None},
+                        "pageInfo": {
+                            "hasNextPage": more,
+                            "endCursor": str(offset + len(page)) if more else None,
+                        },
                         "edges": [{"node": r} for r in page],
                     }
                 }
@@ -153,8 +223,12 @@ def test_parse_tariff_time_of_use() -> None:
     assert tariff.standing_charge == pytest.approx(0.57143)
     assert tariff.is_time_of_use
     assert tariff.off_peak_rate == pytest.approx(0.07619)
-    assert tariff.rate_at(datetime(2026, 11, 3, 5, 59, tzinfo=UTC)) == pytest.approx(0.07619)
-    assert tariff.rate_at(datetime(2026, 11, 3, 6, 0, tzinfo=UTC)) == pytest.approx(0.24355)
+    assert tariff.rate_at(datetime(2026, 11, 3, 5, 59, tzinfo=UTC)) == pytest.approx(
+        0.07619
+    )
+    assert tariff.rate_at(datetime(2026, 11, 3, 6, 0, tzinfo=UTC)) == pytest.approx(
+        0.24355
+    )
     assert tariff.rate_at(datetime(2026, 11, 6, 0, 0, tzinfo=UTC)) is None
 
 
@@ -163,8 +237,13 @@ def test_parse_tariff_single_rate_and_export() -> None:
     gas = _parse_tariff("gas", TARIFFS["account"]["gasAgreements"])
     assert not gas.is_time_of_use
     assert gas.off_peak_rate is None
-    assert gas.rate_at(datetime(2026, 11, 3, 12, tzinfo=UTC)) == pytest.approx(0.0628005)
-    assert _parse_tariff("electricity", [{"tariff": {"isExport": True, "unitRate": 15}}]) is None
+    assert gas.rate_at(datetime(2026, 11, 3, 12, tzinfo=UTC)) == pytest.approx(
+        0.0628005
+    )
+    assert (
+        _parse_tariff("electricity", [{"tariff": {"isExport": True, "unitRate": 15}}])
+        is None
+    )
     assert _parse_tariff("gas", []) is None
 
 
@@ -207,7 +286,10 @@ async def _hourly(hass: HomeAssistant, stat_id: str) -> list[dict]:
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_entities_and_boundaries(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Rate sensors exist per fuel and flip exactly at the window boundary."""
     freezer.move_to("2026-11-03T05:50:00+00:00")
@@ -220,16 +302,28 @@ async def test_entities_and_boundaries(
     assert rate.attributes["unit_of_measurement"] == "GBP/kWh"
     assert rate.attributes["next_rate"] == pytest.approx(0.24355)
     assert rate.attributes["current_rate_ends"] == "2026-11-03T06:00:00+00:00"
-    assert hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state == "on"
-    assert float(hass.states.get("sensor.e_on_next_gas_meter_current_rate").state) == pytest.approx(0.0628005)
-    assert float(hass.states.get("sensor.e_on_next_electricity_meter_standing_charge").state) == pytest.approx(0.57143)
+    assert (
+        hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state
+        == "on"
+    )
+    assert float(
+        hass.states.get("sensor.e_on_next_gas_meter_current_rate").state
+    ) == pytest.approx(0.0628005)
+    assert float(
+        hass.states.get("sensor.e_on_next_electricity_meter_standing_charge").state
+    ) == pytest.approx(0.57143)
     assert hass.states.get("binary_sensor.e_on_next_gas_meter_off_peak") is None
 
     freezer.move_to("2026-11-03T06:00:01+00:00")
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert float(hass.states.get("sensor.e_on_next_electricity_meter_current_rate").state) == pytest.approx(0.24355)
-    assert hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state == "off"
+    assert float(
+        hass.states.get("sensor.e_on_next_electricity_meter_current_rate").state
+    ) == pytest.approx(0.24355)
+    assert (
+        hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state
+        == "off"
+    )
 
 
 async def _no_sleep(_seconds: float) -> None:
@@ -238,7 +332,10 @@ async def _no_sleep(_seconds: float) -> None:
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_statistics_backfill_and_overlap(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Backfill writes hourly sums; a later run with overlap neither double-counts nor breaks the sum."""
     freezer.move_to("2026-11-03T21:00:00+00:00")
@@ -261,7 +358,9 @@ async def test_statistics_backfill_and_overlap(
     gas = await _hourly(hass, statistic_id(ACCOUNT, "gas", "consumption"))
     assert gas[-1]["sum"] == pytest.approx(0.5 * 48 * 26)
 
-    readings_up_to = hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to")
+    readings_up_to = hass.states.get(
+        "sensor.e_on_next_electricity_meter_readings_up_to"
+    )
     assert readings_up_to.state == "2026-11-02T00:00:00+00:00"
 
     # Next day: one more day arrives and an earlier half-hour is corrected upward
@@ -287,12 +386,18 @@ async def test_statistics_backfill_and_overlap(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 27 + 0.5)
     sums = [r["sum"] for r in rows]
     assert sums == sorted(sums)  # never decreases across the re-imported boundary
-    assert hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to").state == "2026-11-03T00:00:00+00:00"
+    assert (
+        hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to").state
+        == "2026-11-03T00:00:00+00:00"
+    )
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_full_reimport_after_upgrade(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """An entry from an older statistics version re-imports everything once, without reloading."""
     freezer.move_to("2026-11-03T21:00:00+00:00")
@@ -305,7 +410,9 @@ async def test_full_reimport_after_upgrade(
     data = hass.data[DOMAIN][entry.entry_id]
 
     # Pretend this entry was imported by 1.3.0, with a stale cost
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "statistics_version": 1})
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "statistics_version": 1}
+    )
     await hass.async_block_till_done()
     assert hass.data[DOMAIN][entry.entry_id] is data  # a data change doesn't reload
     with patch(
@@ -326,7 +433,10 @@ async def test_full_reimport_after_upgrade(
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_failed_reimport_resumes(
-    recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """A full re-import that fails part-way carries on from where it stopped next time."""
     from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -338,7 +448,9 @@ async def test_failed_reimport_resumes(
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
     data = hass.data[DOMAIN][entry.entry_id]
-    hass.config_entries.async_update_entry(entry, data={**entry.data, "statistics_version": 1})
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "statistics_version": 1}
+    )
 
     fail_on = {"armed": True}
     real_query = fake.query
@@ -351,7 +463,8 @@ async def test_failed_reimport_resumes(
             fail_on["armed"]
             and "GetMeasurements" in query
             and variables["first"] > 1
-            and dt_util.parse_datetime(variables["startAt"]) >= datetime(2026, 10, 14, tzinfo=UTC)
+            and dt_util.parse_datetime(variables["startAt"])
+            >= datetime(2026, 10, 14, tzinfo=UTC)
         ):
             fake.measurement_calls += 1
             raise UpdateFailed("E.ON Next API error 403: Forbidden")
@@ -366,7 +479,9 @@ async def test_failed_reimport_resumes(
     await async_wait_recording_done(hass)
     assert not data.consumption.last_update_success
     assert entry.data["statistics_version"] == 1
-    assert entry.data["backfill_progress"] == {"electricity": "2026-10-14T00:00:00+00:00"}
+    assert entry.data["backfill_progress"] == {
+        "electricity": "2026-10-14T00:00:00+00:00"
+    }
 
     # Next run picks up at week 2 instead of starting again
     fail_on["armed"] = False
@@ -395,3 +510,92 @@ async def test_failed_reimport_resumes(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 26)
     cost = await _hourly(hass, statistic_id(ACCOUNT, "electricity", "cost"))
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_readings_stale_sensor(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Off while readings are fresh; on the moment the latest is 96 hours old, even if imports fail."""
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    freezer.move_to("2026-11-03T21:00:00+00:00")
+    fake = FakeKraken()
+    # Electricity up to 2 Nov 00:00 (a normal lag); no gas readings at all
+    fake.readings["electricity"] = _half_hours(
+        datetime(2026, 10, 30, tzinfo=UTC), 48 * 3, 0.25, 24.355
+    )
+    entry = await _setup(hass, fake)
+    elec = "binary_sensor.e_on_next_electricity_meter_readings_stale"
+    # Days pass in this test, so every coordinator polls: keep E.ON faked throughout
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        state = hass.states.get(elec)
+        assert state.state == "off"
+        assert state.attributes["device_class"] == "problem"
+        assert state.attributes["readings_up_to"] == "2026-11-02T00:00:00+00:00"
+        assert state.attributes["stale_after_hours"] == 96
+        assert state.attributes["last_import_succeeded"] is True
+        # Gas is supplied (it has a tariff) but E.ON has never sent a reading
+        assert (
+            hass.states.get("binary_sensor.e_on_next_gas_meter_readings_stale").state
+            == "unknown"
+        )
+
+        # E.ON goes quiet and the next import fails: still available, still judged on the last reading
+        data = hass.data[DOMAIN][entry.entry_id]
+        with patch.object(
+            type(data.consumption),
+            "_async_import_fuel",
+            side_effect=UpdateFailed("down"),
+        ):
+            await data.consumption.async_refresh()
+            await hass.async_block_till_done()
+        state = hass.states.get(elec)
+        assert state.state == "off"
+        assert state.attributes["last_import_succeeded"] is False
+
+        # A rate limit is ridden out (the coordinator still counts as updated),
+        # but the import did fail, and the attribute says so
+        await data.consumption.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(elec).attributes["last_import_succeeded"] is True
+        with patch.object(
+            type(data.consumption),
+            "_async_import_fuel",
+            side_effect=UpdateFailed(
+                "GraphQL errors: Too many requests. (Please try again later.)"
+            ),
+        ):
+            await data.consumption.async_refresh()
+            await hass.async_block_till_done()
+        assert data.consumption.last_update_success
+        state = hass.states.get(elec)
+        assert state.state == "off"
+        assert state.attributes["last_import_succeeded"] is False
+
+        # One second before 96 hours: still off. At 96 hours the timer turns it on with no import
+        freezer.move_to("2026-11-05T23:59:59+00:00")
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert hass.states.get(elec).state == "off"
+        freezer.move_to("2026-11-06T00:00:00+00:00")
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert hass.states.get(elec).state == "on"
+
+        # New readings arrive: back off
+        fake.readings["electricity"] += _half_hours(
+            datetime(2026, 11, 2, tzinfo=UTC), 48 * 3, 0.25, 24.355
+        )
+        await data.consumption.async_refresh()
+        await hass.async_block_till_done()
+        state = hass.states.get(elec)
+        assert state.state == "off"
+        assert state.attributes["readings_up_to"] == "2026-11-05T00:00:00+00:00"
+        assert state.attributes["last_import_succeeded"] is True
