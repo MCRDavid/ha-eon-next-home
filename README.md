@@ -244,7 +244,7 @@ The integration's device is called **E.ON Next**, so its entities are named e.g.
 
 1. Go to **Settings → Devices & Services** and open **E.ON Next Home**
 2. Click the **⋮** menu on the entry and choose **Delete**
-3. If you installed through HACS, open **HACS**, find **E.ON Next Home**, click **⋮** → **Remove**, then restart Home Assistant. For a manual install, delete `config/custom_components/eon_next_home/` and restart
+3. If you installed through the Marketplace, open **Settings → Marketplace** (HACS on Home Assistant before 2026.11), find **E.ON Next Home**, click **⋮** → **Remove**, then restart Home Assistant. For a manual install, delete `config/custom_components/eon_next_home/` and restart
 
 The imported electricity and gas statistics stay in your history after removal, so past days in the Energy dashboard aren't lost. Remove them from **Settings → Dashboards → Energy** if you no longer want them shown. Your API key keeps working for anything else that uses it.
 
