@@ -1,4 +1,5 @@
 """Number entities for E.ON Next EV Smart Charging (target SoC slider)."""
+
 from __future__ import annotations
 
 import logging
@@ -52,9 +53,9 @@ class EonNextEVSocNumber(CoordinatorEntity[EonNextEVCoordinator], NumberEntity):
     @property
     def native_value(self) -> float | None:
         """Return the current target SoC."""
-        prefs: dict[str, Any] = (
-            (self.coordinator.data or {}).get("vehicleChargingPreferences") or {}
-        )
+        prefs: dict[str, Any] = (self.coordinator.data or {}).get(
+            "vehicleChargingPreferences"
+        ) or {}
         val = prefs.get("weekdayTargetSoc")
         try:
             return float(val) if val is not None else None

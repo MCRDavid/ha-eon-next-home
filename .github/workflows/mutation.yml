@@ -23,8 +23,8 @@ jobs:
       # any survivor is a real gap in the tests: look at the results artifact and add a test.
       MAX_SURVIVORS: 0
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
           cache: pip
@@ -42,7 +42,7 @@ jobs:
         if: always()
         run: python -m mutmut results --all true > mutmut-results.txt || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mutmut-results
