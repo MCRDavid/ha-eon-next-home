@@ -1,4 +1,5 @@
 """Tests for the Smart Charging switch (suspend / resume E.ON's smart control)."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -19,7 +20,9 @@ def _data(suspended):
     status = {"current": "LIVE"}
     if suspended is not None:
         status["isSuspended"] = suspended
-    return {"devices": [{"id": "EV1", "deviceType": "ELECTRIC_VEHICLES", "status": status}]}
+    return {
+        "devices": [{"id": "EV1", "deviceType": "ELECTRIC_VEHICLES", "status": status}]
+    }
 
 
 def _switch(data, ev_device_id="EV1", device_id="DEV1"):
@@ -31,7 +34,7 @@ def _switch(data, ev_device_id="EV1", device_id="DEV1"):
         device_id=device_id,
         async_graphql_mutation=AsyncMock(),
         async_request_refresh=AsyncMock(),
-        async_add_listener=lambda *a, **k: (lambda: None),
+        async_add_listener=lambda *a, **k: lambda: None,
     )
     switch = EonNextEVSmartControlSwitch(coordinator)
     switch.async_write_ha_state = lambda: None
@@ -94,7 +97,11 @@ async def test_refuses_without_a_device_id() -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [UpdateFailed("GraphQL mutation failed: nope"), aiohttp.ClientConnectionError("down"), TimeoutError()],
+    [
+        UpdateFailed("GraphQL mutation failed: nope"),
+        aiohttp.ClientConnectionError("down"),
+        TimeoutError(),
+    ],
 )
 async def test_failure_is_reported_and_rolls_back_the_optimistic_state(error) -> None:
     switch, coord = _switch(_data(False))
@@ -110,12 +117,17 @@ async def test_fresh_data_clears_the_optimistic_state() -> None:
     switch, coord = _switch(_data(False))
     await switch.async_turn_off()
     coord.data = _data(True)
-    with patch("homeassistant.helpers.update_coordinator.CoordinatorEntity._handle_coordinator_update"):
+    with patch(
+        "homeassistant.helpers.update_coordinator.CoordinatorEntity._handle_coordinator_update"
+    ):
         switch._handle_coordinator_update()
     assert switch.assumed_state is False
     assert switch.is_on is False
 
 
 def test_mutation_shape() -> None:
-    assert "updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action })" in MUTATION_SMART_CONTROL
+    assert (
+        "updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action })"
+        in MUTATION_SMART_CONTROL
+    )
     assert "$deviceId: ID!" in MUTATION_SMART_CONTROL

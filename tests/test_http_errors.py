@@ -1,4 +1,5 @@
 """Non-2xx responses from E.ON Next are logged with their body."""
+
 import logging
 from unittest.mock import patch
 

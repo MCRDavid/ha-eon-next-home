@@ -13,6 +13,7 @@ browser session to read it (or create one if the account has none yet).
 Only standard-library Python 3 is needed. Nothing is sent anywhere except
 E.ON Next's own API.
 """
+
 from __future__ import annotations
 
 import getpass
@@ -35,41 +36,57 @@ def graphql(auth_header: str, query: str) -> dict:
         with urllib.request.urlopen(request, timeout=30) as response:
             result = json.load(response)
     except urllib.error.HTTPError as err:
-        sys.exit(f"E.ON Next returned HTTP {err.code}: {err.read().decode(errors='replace')}")
+        sys.exit(
+            f"E.ON Next returned HTTP {err.code}: {err.read().decode(errors='replace')}"
+        )
 
     if result.get("errors"):
-        sys.exit("E.ON Next returned an error: "
-                 + "; ".join(e.get("message", "unknown") for e in result["errors"]))
+        sys.exit(
+            "E.ON Next returned an error: "
+            + "; ".join(e.get("message", "unknown") for e in result["errors"])
+        )
     return result["data"]
 
 
 def main() -> None:
-    auth_header = getpass.getpass("Paste the Authorization header (input hidden): ").strip()
+    auth_header = getpass.getpass(
+        "Paste the Authorization header (input hidden): "
+    ).strip()
     if auth_header.lower().startswith("authorization:"):
         auth_header = auth_header.split(":", 1)[1].strip()
     if not auth_header:
         sys.exit("No header entered.")
 
-    viewer = graphql(auth_header, "{ viewer { liveSecretKey accounts { number } } }")["viewer"]
+    viewer = graphql(auth_header, "{ viewer { liveSecretKey accounts { number } } }")[
+        "viewer"
+    ]
     accounts = ", ".join(a["number"] for a in viewer.get("accounts") or []) or "none"
     print(f"Signed in. Account(s): {accounts}")
 
     if viewer.get("liveSecretKey"):
         print("\nThis account already has an API key:\n")
         print(f"    {viewer['liveSecretKey']}\n")
-        print("Enter it in Home Assistant. If it looks shortened or masked, you'll need")
-        print("to create a new one, which stops the old key working everywhere it's used")
+        print(
+            "Enter it in Home Assistant. If it looks shortened or masked, you'll need"
+        )
+        print(
+            "to create a new one, which stops the old key working everywhere it's used"
+        )
         print("(e.g. Predbat or EnergyDock). Run with --regenerate to do that.")
         if "--regenerate" not in sys.argv:
             return
     else:
         print("\nThis account has no API key yet.")
 
-    answer = input("Create a new API key now? Any existing key will stop working. [y/N] ")
+    answer = input(
+        "Create a new API key now? Any existing key will stop working. [y/N] "
+    )
     if answer.strip().lower() != "y":
         sys.exit("No key created.")
 
-    key = graphql(auth_header, "mutation { regenerateSecretKey { key } }")["regenerateSecretKey"]["key"]
+    key = graphql(auth_header, "mutation { regenerateSecretKey { key } }")[
+        "regenerateSecretKey"
+    ]["key"]
     print("\nYour new API key (shown once, keep it safe):\n")
     print(f"    {key}\n")
     print("Enter it in Home Assistant when the E.ON Next Home integration asks for it.")

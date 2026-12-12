@@ -11,6 +11,7 @@ consumption the smart meter has reported since, in the meter's own units:
 kWh for electricity and m³ for gas. It reconciles exactly with the billing
 reads and is as up to date as the consumption data (usually 1-2 days behind).
 """
+
 from __future__ import annotations
 
 import logging
@@ -21,7 +22,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -34,7 +35,7 @@ from .const import (
     SUPPLY_POINT_READINGS_PAGE_SIZE,
     SUPPLY_POINT_UNITS,
 )
-from .coordinator import EonNextEVCoordinator
+from .coordinator import RATE_LIMIT_ERROR, EonNextEVCoordinator, RidesOutBlips
 from .energy import FUELS, EonNextTariffCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,12 +93,18 @@ def parse_meters(data: dict[str, Any]) -> dict[str, _Meter]:
         for fuel in FUELS:
             field = _SUPPLY_POINT_FIELDS[fuel]
             for point in prop.get(f"{fuel}MeterPoints") or []:
-                if fuel in meters or point.get("direction") == "EXPORT" or not point.get(field):
+                if (
+                    fuel in meters
+                    or point.get("direction") == "EXPORT"
+                    or not point.get(field)
+                ):
                     continue
                 for meter in point.get("meters") or []:
                     unit = meter_unit(fuel, meter.get("consumptionUnits"))
                     if meter.get("id") and unit:
-                        meters[fuel] = _Meter(fuel, str(meter["id"]), point[field], unit)
+                        meters[fuel] = _Meter(
+                            fuel, str(meter["id"]), point[field], unit
+                        )
                         break
     return meters
 
@@ -112,7 +119,10 @@ def parse_billing_read(
     """
     for edge in connection.get("edges") or []:
         node = (edge or {}).get("node") or {}
-        read_at = dt_util.parse_datetime(node.get("readAt") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        read_at = dt_util.parse_datetime(
+            node.get("readAt")
+            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        )
         registers = node.get("registers") or []
         if len(registers) > 1:
             # Day/night meters have a register per rate, and the consumption
@@ -126,8 +136,13 @@ def parse_billing_read(
     return None
 
 
-class EonNextMeterReadingCoordinator(DataUpdateCoordinator[dict[str, MeterRegister]]):
-    """Works out each fuel's current meter reading."""
+class EonNextMeterReadingCoordinator(
+    RidesOutBlips, DataUpdateCoordinator[dict[str, MeterRegister]]
+):
+    """Works out each fuel's current meter reading.
+
+    Keeps the last readings through a rate limit (see RidesOutBlips).
+    """
 
     def __init__(
         self,
@@ -146,22 +161,27 @@ class EonNextMeterReadingCoordinator(DataUpdateCoordinator[dict[str, MeterRegist
         self._tariffs = tariffs
         self.account_number = ev.account_number
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Meter readings belong to the same energy device as the tariffs."""
-        return self._tariffs.device_info
+    def meter_device_info(self, fuel: str) -> DeviceInfo:
+        """A fuel's meter reading belongs on that fuel's meter device."""
+        return self._tariffs.meter_device_info(fuel)
 
     async def _async_update_data(self) -> dict[str, MeterRegister]:
         """Fetch the latest billing read and the usage since, per fuel."""
-        meters = parse_meters(
-            await self._ev.async_graphql_query(
-                QUERY_METERS, {"accountNumber": self.account_number}
+        try:
+            meters = parse_meters(
+                await self._ev.async_graphql_query(
+                    QUERY_METERS, {"accountNumber": self.account_number}
+                )
             )
-        )
-        registers: dict[str, MeterRegister] = {}
-        for fuel, meter in meters.items():
-            if register := await self._async_register(meter):
-                registers[fuel] = register
+            registers: dict[str, MeterRegister] = {}
+            for fuel, meter in meters.items():
+                if register := await self._async_register(meter):
+                    registers[fuel] = register
+        except UpdateFailed as err:
+            return self._ride_out(
+                err, (RATE_LIMIT_ERROR,), timedelta(minutes=METER_READING_SCAN_INTERVAL)
+            )
+        self._note_good_poll()
         return registers
 
     async def _async_register(self, meter: _Meter) -> MeterRegister | None:
@@ -215,14 +235,16 @@ class EonNextMeterReadingCoordinator(DataUpdateCoordinator[dict[str, MeterRegist
                     "after": after,
                 },
             )
-            readings = (
-                ((data.get("supplyPoint") or {}).get("readings") or {}).get("importReadings")
-                or {}
-            )
+            readings = ((data.get("supplyPoint") or {}).get("readings") or {}).get(
+                "importReadings"
+            ) or {}
             for edge in readings.get("edges") or []:
                 node = edge.get("node") or {}
                 value = _decimal(node.get("value"))
-                end = dt_util.parse_datetime(node.get("intervalEnd") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+                end = dt_util.parse_datetime(
+                    node.get("intervalEnd")
+                    or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+                )
                 if value is None or end is None:
                     continue
                 if node.get("units") != SUPPLY_POINT_UNITS[meter.unit]:
