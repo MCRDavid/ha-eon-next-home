@@ -1,4 +1,5 @@
 """DataUpdateCoordinator for E.ON Next EV Smart Charging."""
+
 from __future__ import annotations
 
 import asyncio
@@ -31,18 +32,23 @@ from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
     CONF_DEVICE_ID,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_READY_BY,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TARGET_SOC,
+    DEVICE_NAME,
     DISPATCH_TYPE_SOURCES,
     DOMAIN,
+    EVENT_PLAN_CHANGED,
     EVENT_PREFERENCES_CHANGED,
     ISSUE_VEHICLE_LINK,
     MIN_SCAN_INTERVAL,
     MUTATION_SET_DEVICE_PREFS,
+    PLAN_CHECK_SECONDS,
+    PLAN_CHECKS,
     QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
     QUERY_EV_DATA,
@@ -56,8 +62,13 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# What Kraken answers when the account has no EV or smart charger
+# What Kraken answers when the account has no EV or smart charger. Also seen
+# for a moment while E.ON switches which car it smart-charges.
 NO_DEVICE_ERROR = "Unable to find device for given account"
+
+# What Kraken answers when it's asked too often, e.g. during a burst of
+# preference writes and their read-backs
+RATE_LIMIT_ERROR = "Too many requests"
 
 # After the CDN keeps refusing requests, stop polling for this long so a block
 # can lapse instead of being fed
@@ -91,7 +102,9 @@ def _describe_graphql_error(error: dict[str, Any]) -> str:
         if not isinstance(item, dict) or not item.get("message"):
             continue
         path = item.get("inputPath") or item.get("path")
-        where = ".".join(str(p) for p in path) if isinstance(path, list) and path else ""
+        where = (
+            ".".join(str(p) for p in path) if isinstance(path, list) and path else ""
+        )
         details.append(f"{where}: {item['message']}" if where else str(item["message"]))
     description = extensions.get("errorDescription")
     if description and description != message and description not in details:
@@ -106,7 +119,10 @@ def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     one request. A mutation is only sent again when the error is clearly about
     the token, so an unrelated "...expired" error can't apply a change twice.
     """
-    message = (error.get("message") or "").lower()  # pragma: no mutate: any non-empty default lacks "expired"
+    message = (
+        error.get("message")
+        or ""  # pragma: no mutate: a non-empty default lacks "expired"
+    ).lower()
     if "expired" not in message:
         return False
     if not strict:
@@ -115,7 +131,38 @@ def _is_token_expiry(error: dict[str, Any], *, strict: bool) -> bool:
     return code == _TOKEN_EXPIRED_CODE or "jwt" in message or "token" in message
 
 
-class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+class RidesOutBlips:
+    """For coordinators: keep the last data through a brief, known E.ON error.
+
+    An error that says nothing about the data itself (E.ON asked too often,
+    or a car switch caught part-way) would otherwise make every entity
+    unavailable until the next poll, and set off automations watching them.
+    Only one missed scheduled poll is ridden out: if the last good poll was
+    two update intervals ago or more, the error is raised as usual.
+    """
+
+    data: dict[str, Any] | None
+    _good_at: datetime | None = None
+
+    def _note_good_poll(self) -> None:
+        self._good_at = dt_util.utcnow()
+
+    def _ride_out(
+        self, err: UpdateFailed, harmless: tuple[str, ...], interval: timedelta
+    ) -> dict[str, Any]:
+        """The last data to keep showing for this error; re-raises it otherwise."""
+        if (
+            self.data is None
+            or self._good_at is None
+            or not any(text in str(err) for text in harmless)
+            or dt_util.utcnow() - self._good_at >= 2 * interval
+        ):
+            raise err
+        _LOGGER.debug("Keeping the last E.ON Next data through: %s", err)
+        return self.data
+
+
+class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator that owns the API session and keeps tokens fresh."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -160,6 +207,11 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._scan_interval = timedelta(minutes=scan_minutes)
         self._last_seen: tuple[Any, ...] | None = None
         self._busy_until: datetime | None = None
+        # plan_changed: the plan last announced (or first seen) for this car, and
+        # whether a poll has just found it emptied (announced only if the next
+        # poll agrees, as E.ON clears the old slots before adding new ones)
+        self._announced_plan: list[dict[str, Any]] | None = None
+        self._plan_emptied = False
 
     # ── Session and CDN-block pause ────────────────────────────────────────────
 
@@ -191,9 +243,14 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def device_info(self) -> DeviceInfo:
         """Return DeviceInfo for the EV device (used by all entity platforms)."""
         ev_device = _ev_device(self.data)
+        name = (
+            ev_device.get("name", "E.ON Next EV")
+            if self._entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE)
+            else DEVICE_NAME
+        )
         return DeviceInfo(
             identifiers={(DOMAIN, self.account_number)},
-            name=ev_device.get("name", "E.ON Next EV"),
+            name=name,
             manufacturer=ev_device.get("make") or "E.ON Next",
             model=ev_device.get("model"),
             configuration_url="https://home.eonnext.com",
@@ -289,6 +346,8 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ready_by = ready_by[:5]
 
             await self.async_set_preferences(ready_by, target_soc)
+            # E.ON re-plans after a change: look again soon
+            self._start_busy()
             return await self._async_confirm_preferences(
                 ready_by, target_soc, ev.get("id"), previous, announce
             )
@@ -312,19 +371,169 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Nothing to re-plan: writing defaults would create settings the
             # owner never chose
             if current["target_charge"] is None or current["ready_by"] is None:
-                raise HomeAssistantError("E.ON Next holds no charging preferences to re-plan")
+                raise HomeAssistantError(
+                    "E.ON Next holds no charging preferences to re-plan"
+                )
             target = current["target_charge"]
             nudge = target - 5 if target - 5 >= 10 else target + 5
             # Only the target is given: each write keeps the ready-by time E.ON holds
-            await self._async_write_preferences(nudge, None, False)  # pragma: no mutate: None and False are both falsy
+            await self._async_write_preferences(
+                nudge, None, False
+            )  # pragma: no mutate: None and False are both falsy
             try:
-                result = await self._async_write_preferences(target, None, False)  # pragma: no mutate: None and False are both falsy
+                result = await self._async_write_preferences(
+                    target, None, False
+                )  # pragma: no mutate: None and False are both falsy
             except HomeAssistantError as err:
                 raise HomeAssistantError(
                     f"E.ON Next may have been left at {nudge}% while re-planning: {err}"
                 ) from err
         await self.async_request_refresh()
         return result
+
+    async def async_planned_dispatches(
+        self, device_id: str | None
+    ) -> list[dict[str, Any]]:
+        """E.ON's planned slots for this car as it holds them now (empty with no car)."""
+        if not device_id:
+            return []
+        data = await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": device_id})
+        return data.get("flexPlannedDispatches") or []
+
+    def polled_plan(self, device_id: str | None) -> list[dict[str, Any]] | None:
+        """E.ON's planned slots for this car as of the last poll; None if unknown.
+
+        None when the last poll was for another car, or there hasn't been one.
+        """
+        data = self.data or {}
+        if not device_id or _ev_device(data).get("id") != device_id:
+            return None
+        return data.get("flexPlannedDispatches") or []
+
+    async def async_wait_for_new_plan(
+        self,
+        before: list[dict[str, Any]] | None,
+        device_id: str | None,
+        *,
+        compared: bool = True,
+    ) -> dict[str, Any]:
+        """Wait until E.ON's plan for `device_id` differs from `before`.
+
+        Checked every PLAN_CHECK_SECONDS for up to PLAN_WAIT_MINUTES; a new plan
+        counts once two checks in a row agree on it. Slots that have finished
+        are left out of every comparison, as E.ON drops them from its plan as
+        they end. Returns the plan (see describe_plan) with changed: True, or
+        the plan as it stands with changed: False if E.ON didn't change it in
+        time - it may have kept the same slots.
+
+        With compared False, `before` is only the last poll's plan (the plan
+        couldn't be read just before the change): it still decides when to
+        stop waiting, but it may be out of date, so changed is None. With no
+        `before` at all, the plan is the first one two checks agree on.
+
+        A check that fails is skipped; if every one fails, that's an error. So
+        is E.ON switching to another car while waiting: its plan can't be
+        compared with this one's.
+        """
+        plan: list[dict[str, Any]] | None = None
+        settling: list[dict[str, Any]] | None = None
+        failed: UpdateFailed | None = (
+            None  # pragma: no mutate: always set before it is read
+        )
+        for _ in range(PLAN_CHECKS):
+            await asyncio.sleep(PLAN_CHECK_SECONDS)
+            # The preferences are already set: one failed look shouldn't lose that
+            looked: list[dict[str, Any]] | None = None
+            try:
+                looked = await self.async_planned_dispatches(device_id)
+            except UpdateFailed as err:
+                _LOGGER.debug("Couldn't check E.ON Next's plan, trying again: %s", err)
+                failed = err
+            # Polls carry on meanwhile and follow E.ON to the car it's linked to
+            if self.device_id != device_id:
+                raise HomeAssistantError(
+                    "The charging preferences were set, but E.ON Next switched "
+                    "to another car while waiting for its plan"
+                )
+            if looked is None:
+                continue
+            plan = looked
+            now = dt_util.utcnow()
+            key = _live_key(plan, now)
+            # Changed, and the same on the next look: E.ON has finished re-planning
+            # rather than been caught part-way (between clearing and adding slots)
+            if settling is not None and key == _live_key(settling, now):
+                break
+            new = before is None or key != _live_key(before, now)
+            settling = plan if new else None
+        if plan is None:
+            raise HomeAssistantError(
+                f"The charging preferences were set, but E.ON Next's plan couldn't be read: {failed}"
+            )
+        now = dt_util.utcnow()
+        changed = (
+            _live_key(plan, now) != _live_key(before, now)
+            if compared and before is not None
+            else None
+        )
+        return {"changed": changed, **describe_plan(plan)}
+
+    def _start_busy(self) -> None:
+        """Adaptive polling: poll every MIN_SCAN_INTERVAL minutes for a while now.
+
+        Called after a preference write, as E.ON re-plans after a change. The
+        caller's refresh picks the new interval up.
+        """
+        if self._adaptive:
+            self._busy_until = dt_util.utcnow() + timedelta(
+                minutes=ADAPTIVE_BUSY_MINUTES
+            )
+            self.update_interval = min(
+                self._scan_interval, timedelta(minutes=MIN_SCAN_INTERVAL)
+            )
+
+    def _note_plan_change(
+        self, old: dict[str, Any] | None, new: dict[str, Any]
+    ) -> None:
+        """Fire plan_changed when E.ON's planned slots for the same car have changed.
+
+        Nothing on the first poll (nothing to compare with) or when the car
+        changes. Slots are compared by start, end and type, not kWh, which E.ON
+        recalculates as the car's charge updates, and slots that have finished
+        are left out: E.ON drops them from its plan as they end. A plan that
+        is suddenly empty is only announced if the next poll finds it empty
+        too, as E.ON clears the old slots before adding the new ones.
+        """
+        old_ev, new_ev = _ev_device(old), _ev_device(new)
+        after = new.get("flexPlannedDispatches") or []
+        before = self._announced_plan
+        if before is None or not old or old_ev.get("id") != new_ev.get("id"):
+            self._announced_plan, self._plan_emptied = after, False
+            return
+        now = dt_util.utcnow()
+        live = _live(after, now)
+        if _live_key(before, now) == _plan_key(live):
+            # Same slots (perhaps new kWh): keep the latest for previous_*
+            self._announced_plan, self._plan_emptied = after, False
+            return
+        if not live and not self._plan_emptied:
+            self._plan_emptied = True
+            return
+        self._announced_plan, self._plan_emptied = after, False
+        was, now_plan = describe_plan(before), describe_plan(after)
+        self.hass.bus.async_fire(
+            EVENT_PLAN_CHANGED,
+            {
+                "config_entry_id": self._entry.entry_id,
+                "device_id": new_ev.get("id"),
+                "vehicle": new_ev.get("name"),
+                **now_plan,
+                "previous_start": was["start"],
+                "previous_end": was["end"],
+                "previous_energy_kwh": was["energy_kwh"],
+                "previous_slots": was["slots"],
+            },
+        )
 
     async def _async_read_preferences(self) -> dict[str, Any]:
         """The account's devices with their preferences, as E.ON holds them now."""
@@ -346,7 +555,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         before the write.
         """
         expected = normalise_schedules(
-            [{"dayOfWeek": d, "time": ready_by, "max": target_soc} for d in (*WEEKDAYS, *WEEKEND)]
+            [
+                {"dayOfWeek": d, "time": ready_by, "max": target_soc}
+                for d in (*WEEKDAYS, *WEEKEND)
+            ]
         )
         for attempt in range(2):
             if attempt:
@@ -370,7 +582,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 and normalise_schedules(schedules)
                 and normalise_schedules(schedules) != normalise_schedules(previous)
             ):
-                self._fire_preferences_changed("outside_home_assistant", previous, schedules, ev)
+                self._fire_preferences_changed(
+                    "outside_home_assistant", previous, schedules, ev
+                )
             raise HomeAssistantError(
                 f"E.ON Next accepted {target_soc}% by {ready_by} but still shows "
                 f"{_describe_for_humans(held)}"
@@ -379,7 +593,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._fire_preferences_changed("home_assistant", previous, schedules, ev)
         return held
 
-    def _show_schedules(self, device_id: str | None, schedules: list[dict[str, Any]]) -> None:
+    def _show_schedules(
+        self, device_id: str | None, schedules: list[dict[str, Any]]
+    ) -> None:
         """Put freshly read schedules into the data the entities read."""
         if not self.data:
             return
@@ -388,12 +604,17 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._prefs_version += 1
         updated = [
-            {**d, "preferences": {**(d.get("preferences") or {}), "schedules": schedules}}
+            {
+                **d,
+                "preferences": {**(d.get("preferences") or {}), "schedules": schedules},
+            }
             if d.get("id") == device_id
             else d
             for d in devices
         ]
-        self.async_set_updated_data(_with_legacy_keys({**self.data, "devices": updated}))
+        self.async_set_updated_data(
+            _with_legacy_keys({**self.data, "devices": updated})
+        )
 
     def _note_outside_change(
         self, old: dict[str, Any] | None, new: dict[str, Any]
@@ -424,7 +645,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not shown or shown.get("id") != _ev_device(data).get("id"):
             return data
         devices = [
-            {**d, "preferences": shown.get("preferences")} if d.get("id") == shown["id"] else d
+            {**d, "preferences": shown.get("preferences")}
+            if d.get("id") == shown["id"]
+            else d
             for d in data.get("devices") or []
         ]
         return {**data, "devices": devices}
@@ -469,6 +692,15 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ── DataUpdateCoordinator hook ─────────────────────────────────────────────
 
     async def _async_update_data(self) -> dict[str, Any]:
+        """Fetch a fresh snapshot, keeping the last one through a rate limit."""
+        try:
+            data = await self._async_fetch()
+        except UpdateFailed as err:
+            return self._ride_out(err, (RATE_LIMIT_ERROR,), self._scan_interval)
+        self._note_good_poll()
+        return data
+
+    async def _async_fetch(self) -> dict[str, Any]:
         """Fetch a fresh snapshot from the Kraken GraphQL API.
 
         With the EV's device ID known, one request fetches the devices and the
@@ -514,7 +746,10 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # a poll and smart_charging_scheduled would flicker off.
             if ev_id != self.device_id:
                 self._remember_device_id(ev_id)
-            data = {**data, **await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": ev_id})}
+            data = {
+                **data,
+                **await self.async_graphql_query(QUERY_DISPATCHES, {"deviceId": ev_id}),
+            }
 
         self._sync_device_info(_ev_device(data))
         self._update_vehicle_link_issue(data)
@@ -523,6 +758,7 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data = self._keep_shown_preferences(data)
         else:
             self._note_outside_change(self.data, data)
+        self._note_plan_change(self.data, data)
         if self._adaptive:
             self._adapt_interval(data)
         return _with_legacy_keys(data)
@@ -575,7 +811,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     err,
                 )
         query = (
-            QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP if with_dispatches else QUERY_EV_DATA_NO_OCPP
+            QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP
+            if with_dispatches
+            else QUERY_EV_DATA_NO_OCPP
         )
         return await self.async_graphql_query(query, variables)
 
@@ -596,7 +834,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         device = next(
             (
                 d
-                for d in dr.async_entries_for_config_entry(registry, self._entry.entry_id)
+                for d in dr.async_entries_for_config_entry(
+                    registry, self._entry.entry_id
+                )
                 if identifier in d.identifiers
             ),
             None,
@@ -606,7 +846,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         manufacturer = ev.get("make") or "E.ON Next"
         model = ev.get("model")
         if (device.manufacturer, device.model) != (manufacturer, model):
-            registry.async_update_device(device.id, manufacturer=manufacturer, model=model)
+            registry.async_update_device(
+                device.id, manufacturer=manufacturer, model=model
+            )
 
     def _update_vehicle_link_issue(self, data: dict[str, Any]) -> None:
         """Raise a repair when E.ON reports a problem with its link to the car.
@@ -663,7 +905,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"E.ON Next rejected the API key: {err}"
             ) from err
         except aiohttp.ClientConnectionError as err:
-            raise UpdateFailed(f"Token refresh failed — connection error: {err}") from err
+            raise UpdateFailed(
+                f"Token refresh failed — connection error: {err}"
+            ) from err
 
         self._token = token
         self._token_expiry = expiry
@@ -689,7 +933,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Shared by the EV and energy coordinators. Raises UpdateFailed on API or
         connection errors and ConfigEntryAuthFailed if the API key is rejected.
         """
-        return await self._async_graphql(query, variables or {}, mutation=False)  # pragma: no mutate: None is falsy like False
+        return await self._async_graphql(
+            query, variables or {}, mutation=False
+        )  # pragma: no mutate: None is falsy like False
 
     async def _async_graphql(
         self, query: str, variables: dict[str, Any], *, mutation: bool
@@ -704,7 +950,12 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             await self._ensure_valid_token()
-            data = await self._graphql_query(query, variables, mutation, retried=False)
+            data = await self._graphql_query(
+                query,
+                variables,
+                mutation,
+                retried=False,  # pragma: no mutate: None is falsy like False
+            )
         except ConfigEntryAuthFailed:
             raise
         except aiohttp.ClientConnectionError as err:
@@ -723,7 +974,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "pausing for %s min",
                     EDGE_BLOCK_BACKOFF // 60,
                 )
-            raise UpdateFailed(f"E.ON Next API error {err.status}: {err.message}") from err
+            raise UpdateFailed(
+                f"E.ON Next API error {err.status}: {err.message}"
+            ) from err
 
         self._blocked_until = 0.0  # pragma: no mutate: the setter treats None like 0.0
         return data
@@ -738,15 +991,15 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "Content-Type": "application/json",
         }
 
-        async with async_post(
-            self._session, json=payload, headers=headers
-        ) as response:
+        async with async_post(self._session, json=payload, headers=headers) as response:
             if response.status == 401 and not retried:
                 # Token rejected mid-session — refresh once and retry
                 _LOGGER.debug("Got 401 from GraphQL; refreshing token and retrying")
                 async with self._token_lock:
                     await self._do_token_refresh()
-                return await self._graphql_query(query, variables, mutation, retried=True)
+                return await self._graphql_query(
+                    query, variables, mutation, retried=True
+                )
             await async_check_response(
                 response, "GraphQL mutation" if mutation else "GraphQL query"
             )
@@ -760,7 +1013,9 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("JWT expired in GraphQL error; refreshing and retrying")
                 async with self._token_lock:
                     await self._do_token_refresh()
-                return await self._graphql_query(query, variables, mutation, retried=True)
+                return await self._graphql_query(
+                    query, variables, mutation, retried=True
+                )
             msgs = [_describe_graphql_error(e) for e in result["errors"]]
             prefix = "GraphQL mutation failed" if mutation else "GraphQL errors"
             raise UpdateFailed(f"{prefix}: {'; '.join(msgs)}")
@@ -781,6 +1036,14 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
         ),
         {},
     )
+
+
+def _reading(value: Any) -> float | None:
+    """A Kraken DecimalReading's value ("65.00") as a number."""
+    try:
+        return float((value or {}).get("value"))
+    except (TypeError, ValueError):
+        return None
 
 
 def _schedules_of(ev: dict[str, Any]) -> list[dict[str, Any]]:
@@ -841,6 +1104,76 @@ def _soc(value: Any) -> int | None:
         return None
 
 
+def _plan_key(dispatches: list[dict[str, Any]]) -> tuple[tuple[Any, Any, Any], ...]:
+    """What makes a plan different: each slot's start, end and type."""
+    return tuple((d.get("start"), d.get("end"), d.get("type")) for d in dispatches)
+
+
+def _live(dispatches: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """The slots that haven't finished by `now`.
+
+    E.ON drops a slot from its plan once it ends, which isn't a new plan. A
+    slot whose end can't be read is kept: there's no telling it has finished.
+    """
+    live = []
+    for dispatch in dispatches:
+        end = dt_util.parse_datetime(
+            dispatch.get("end")
+            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        )
+        if end is None or end.tzinfo is None or end > now:
+            live.append(dispatch)
+    return live
+
+
+def _live_key(
+    dispatches: list[dict[str, Any]], now: datetime
+) -> tuple[tuple[Any, Any, Any], ...]:
+    """The plan's key (see _plan_key) leaving out slots finished by `now`."""
+    return _plan_key(_live(dispatches, now))
+
+
+def describe_plan(dispatches: list[dict[str, Any]]) -> dict[str, Any]:
+    """A plan as an action response or event: its first start, last end and kWh.
+
+    energy_kwh is the total E.ON expects to add, as a positive number (E.ON
+    reports it negative); None if any slot doesn't say. Times are as E.ON
+    sends them (ISO 8601). Start and end are None with nothing planned.
+    """
+    slots = [
+        {
+            "start": d.get("start"),
+            "end": d.get("end"),
+            "energy_kwh": _kwh(d.get("energyAddedKwh")),
+            "source": _dispatch_source(d.get("type")),
+        }
+        for d in dispatches
+    ]
+    energy = [s["energy_kwh"] for s in slots]
+    return {
+        "start": slots[0]["start"] if slots else None,
+        "end": slots[-1]["end"] if slots else None,
+        # Each slot is already rounded to 2 places; this only drops float noise
+        "energy_kwh": None
+        if None in energy
+        else round(sum(energy), 2),  # pragma: no mutate
+        "slots": slots,
+    }
+
+
+def _dispatch_source(kind: str | None) -> str | None:
+    """A slot's type as the old plannedDispatches named it ("smart-charge")."""
+    return DISPATCH_TYPE_SOURCES.get(kind, (kind or "").lower() or None)
+
+
+def _kwh(value: Any) -> float | None:
+    """A slot's energy as positive kWh, or None if missing or not numeric."""
+    try:
+        return round(abs(float(value)), 2)
+    except (TypeError, ValueError):
+        return None
+
+
 def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
     """Add the shapes the deprecated queries returned, built from the new ones.
 
@@ -883,7 +1216,7 @@ def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
             "end": d.get("end"),
             "delta": d.get("energyAddedKwh"),
             "meta": {
-                "source": DISPATCH_TYPE_SOURCES.get(d.get("type"), (d.get("type") or "").lower() or None),
+                "source": _dispatch_source(d.get("type")),
                 "location": None,
             },
         }
@@ -911,11 +1244,17 @@ def vehicle_link_problem(ev: dict[str, Any]) -> str | None:
     """
     if not ev:
         return None
-    messages = [a.get("message") for a in (ev.get("alerts") or []) if a and a.get("message")]
-    state = ((ev.get("status") or {}).get("currentState") or "").upper()  # pragma: no mutate: any non-empty default is not a broken state
+    messages = [
+        a.get("message") for a in (ev.get("alerts") or []) if a and a.get("message")
+    ]
+    state = (
+        (ev.get("status") or {}).get("currentState") or ""
+    ).upper()  # pragma: no mutate: any non-empty default is not a broken state
     if state in VEHICLE_LINK_BROKEN_STATES:
-        reason = "E.ON has lost the connection to the vehicle" if state == "LOST_CONNECTION" else (
-            "E.ON's authorisation with the car maker failed"
+        reason = (
+            "E.ON has lost the connection to the vehicle"
+            if state == "LOST_CONNECTION"
+            else ("E.ON's authorisation with the car maker failed")
         )
         messages.append(f"{reason} ({state.lower()})")
     return "; ".join(messages) or None

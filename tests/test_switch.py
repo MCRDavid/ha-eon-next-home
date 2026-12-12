@@ -1,4 +1,5 @@
 """Tests for the Boost Charge switch state."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace

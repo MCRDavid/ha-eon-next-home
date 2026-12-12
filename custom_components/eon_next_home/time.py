@@ -1,4 +1,5 @@
 """Time entities for E.ON Next EV Smart Charging (ready-by time picker)."""
+
 from __future__ import annotations
 
 import logging
@@ -58,9 +59,9 @@ class EonNextEVReadyByTime(CoordinatorEntity[EonNextEVCoordinator], TimeEntity):
     @property
     def native_value(self) -> time | None:
         """Return the current ready-by time."""
-        prefs: dict[str, Any] = (
-            (self.coordinator.data or {}).get("vehicleChargingPreferences") or {}
-        )
+        prefs: dict[str, Any] = (self.coordinator.data or {}).get(
+            "vehicleChargingPreferences"
+        ) or {}
         return _parse_time(prefs.get("weekdayTargetTime"))
 
     async def async_set_value(self, value: time) -> None:

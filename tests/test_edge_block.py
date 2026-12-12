@@ -1,4 +1,5 @@
 """A CDN 403 is retried on a fresh connection, then polling backs off."""
+
 import time
 from unittest.mock import patch
 
@@ -27,7 +28,9 @@ async def _server(aiohttp_server, blocked_first, json_403=False):
             if json_403:
                 return web.json_response({"errors": [{"message": "no"}]}, status=403)
             return web.Response(
-                status=403, text=HTML, content_type="text/html",
+                status=403,
+                text=HTML,
+                content_type="text/html",
                 headers={"Server": "CloudFront", "X-Amz-Cf-Pop": "LHR1-P1"},
             )
         return web.Response(text=OK, content_type="application/json")
