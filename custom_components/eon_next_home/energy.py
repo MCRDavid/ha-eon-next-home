@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from .account import EonNextAccountCoordinator
     from .history import EonNextChargingHistoryCoordinator
     from .meter_info import EonNextMeterInfoCoordinator
+    from .meter_reading import EonNextMeterReadingCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +83,8 @@ class EonNextData:
     meter_info: EonNextMeterInfoCoordinator | None = None
     # Balance and payments (account.py)
     account: EonNextAccountCoordinator | None = None
+    # What each meter reads (meter_reading.py)
+    meter_readings: EonNextMeterReadingCoordinator | None = None
 
 
 def meter_identifier(account_number: str, fuel: str) -> tuple[str, str]:

@@ -71,10 +71,13 @@ Each fuel gets its own device, **E.ON Next Electricity Meter** and **E.ON Next G
 | Readings Stale | On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` | Diagnostic |
 | Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
 | Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
+| Meter Reading | What the meter's display reads: kWh on the electricity meter, m³ on the gas meter. Your latest meter reading on E.ON Next plus the usage recorded since, so it's 1–2 days behind like the usage data. Attributes `last_meter_read`, `last_meter_read_at`, `last_meter_read_source`, `usage_since_read` and `usage_up_to`. Updated every 6 hours. See below | — |
 | Status | Smart meter status, e.g. `commissioned`. Attributes `smets_version`, `payment_mode` and, on the electricity meter, `network_devices` (everything on the meter's home area network: comms hub, in-home display, consumer access device). Disabled by default | Diagnostic |
 | Consumer Access Device | Electricity meter only. On when a consumer access device (CAD) is paired with the meter, the usual way to get live readings since E.ON Next's own data is 1 to 2 days behind. Attributes `manufacturer`, `model`. Disabled by default | Diagnostic |
 | Data Frequency | Electricity meter only. How often E.ON Next collects your smart meter data (`half_hourly`, `daily` or `monthly`). Disabled by default | Diagnostic |
 | MPAN / MPRN | The meter point number. Disabled by default because it identifies your supply | Diagnostic |
+
+The Meter Reading sensors are for checking against your meter and for submitting reads. E.ON Next only keeps billing reads (for example your opening read, or one you submit), so between those the reading is worked out from your smart meter's usage. If your last read was one you typed in, it's off by however much you rounded it. Meters with more than one register (day/night) and imperial gas meters aren't supported. For the Energy dashboard, use the imported statistics above rather than these sensors: they put usage in the half-hour it happened, whereas a sensor that jumps once a day would put a whole day's usage in one hour.
 
 ### 💷 Account
 
@@ -254,7 +257,7 @@ The integration's device is called **E.ON Next**, so its entities are named e.g.
 ## How it works
 
 - All reads and writes use the **Kraken GraphQL API** (`api.eonnext-kraken.energy`) — the same endpoint E.ON Next's app backend is built on
-- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings once a day and meter details (make, model, firmware) once a day
+- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings once a day, the Meter Reading sensors every 6 hours and meter details (make, model, firmware) once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
 - **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
