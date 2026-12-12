@@ -240,6 +240,14 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 
 The integration's device is called **E.ON Next**, so its entities are named e.g. "E.ON Next Target Charge" and keep their names if you link E.ON to another car. Installs set up before this change keep the device named after the car, as before, so nothing you have is renamed. You can rename the device yourself in **Settings → Devices & Services** either way.
 
+### Removing the integration
+
+1. Go to **Settings → Devices & Services** and open **E.ON Next Home**
+2. Click the **⋮** menu on the entry and choose **Delete**
+3. If you installed through the Marketplace, open **Settings → Marketplace** (HACS on Home Assistant before 2026.11), find **E.ON Next Home**, click **⋮** → **Remove**, then restart Home Assistant. For a manual install, delete `config/custom_components/eon_next_home/` and restart
+
+The imported electricity and gas statistics stay in your history after removal, so past days in the Energy dashboard aren't lost. Remove them from **Settings → Dashboards → Energy** if you no longer want them shown. Your API key keeps working for anything else that uses it.
+
 ---
 
 ## Requirements
