@@ -16,7 +16,6 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 from test_energy import FakeKraken, _half_hours, _no_sleep, _setup
 
-from custom_components.eon_next_home.const import DOMAIN
 from custom_components.eon_next_home.energy import (
     DayTotal,
     Reading,
@@ -195,7 +194,7 @@ async def test_latest_complete_day_skips_a_partial_day(
 
 
 async def _refresh(hass: HomeAssistant, entry, fake: FakeKraken) -> None:
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),

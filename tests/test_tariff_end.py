@@ -115,7 +115,7 @@ async def test_sensors_per_fuel(
 
 
 def _coordinator(hass):
-    return hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))].tariffs
+    return hass.config_entries.async_entries(DOMAIN)[0].runtime_data.tariffs
 
 
 @pytest.mark.parametrize(

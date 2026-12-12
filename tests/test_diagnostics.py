@@ -133,7 +133,7 @@ def _load(hass, entry, history=True, account=True):
             )
         ],
     )
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
+    entry.runtime_data = EonNextData(
         ev=_coordinator(EV_DATA),
         tariffs=_coordinator(
             {"electricity": tariff, "gas": None}, interval=timedelta(hours=1)
@@ -250,14 +250,14 @@ async def test_without_charging_history(hass, entry) -> None:
 
 async def test_before_the_first_tariff_read(hass, entry) -> None:
     _load(hass, entry)
-    hass.data[DOMAIN][entry.entry_id].tariffs.data = None
+    entry.runtime_data.tariffs.data = None
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert result["tariffs"]["data"] == {}
 
 
 async def test_identifiers_in_an_error_message_are_removed(hass, entry) -> None:
     _load(hass, entry)
-    hass.data[DOMAIN][entry.entry_id].ev.last_exception = RuntimeError(
+    entry.runtime_data.ev.last_exception = RuntimeError(
         "No account A-E923A55B; device 00000000-0002-4300-8080-0000000134a6; token jwt-secret"
     )
     result = await async_get_config_entry_diagnostics(hass, entry)

@@ -18,7 +18,10 @@ import voluptuous as vol
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 from test_auth_and_coordinator import _ev, make_coord  # noqa: F401
 
 import custom_components.eon_next_home as integration
@@ -614,9 +617,10 @@ async def actions(hass):
     ):
         mock = getattr(coordinator, name)
         mock.side_effect = recording(name, mock)
-    hass.data.setdefault(DOMAIN, {})["E1"] = SimpleNamespace(ev=coordinator)
-    yield coordinator, calls
-    hass.data.pop(DOMAIN, None)
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="E1")
+    entry.add_to_hass(hass)
+    entry.runtime_data = SimpleNamespace(ev=coordinator)
+    return coordinator, calls
 
 
 async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> None:
