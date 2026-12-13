@@ -67,7 +67,7 @@ def _entry(hass, **data):
         domain=DOMAIN,
         unique_id="A-1",
         minor_version=2,
-        data={CONF_ACCOUNT_NUMBER: "A-1", CONF_API_KEY: "old-key", **data},
+        data={CONF_ACCOUNT_NUMBER: "A-1", CONF_API_KEY: "sk_live_old", **data},
     )
     entry.add_to_hass(hass)
     return entry
@@ -176,12 +176,12 @@ async def test_reauth_replaces_the_credentials(hass) -> None:
     entry = _entry(
         hass, email="old@example.com", password="pw", **{CONF_DEVICE_ID: "D"}
     )
-    result = await _reauth(hass, entry, {CONF_API_KEY: "new-key"})
+    result = await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     # Replaced, not merged: the pre-API-key credentials are gone
     assert entry.data == {
-        CONF_API_KEY: "new-key",
+        CONF_API_KEY: "sk_live_new",
         CONF_TOKEN: "token",
         CONF_TOKEN_EXPIRY: 2000000000,
         CONF_ACCOUNT_NUMBER: "A-1",
@@ -191,16 +191,18 @@ async def test_reauth_replaces_the_credentials(hass) -> None:
 
 async def test_reauth_keeps_the_car_named_device_flag(hass) -> None:
     entry = _entry(hass, **{CONF_NAME_DEVICE_AFTER_VEHICLE: True})
-    await _reauth(hass, entry, {CONF_API_KEY: "new-key"})
+    await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
     assert entry.data[CONF_NAME_DEVICE_AFTER_VEHICLE] is True
 
 
 async def test_reauth_refuses_a_key_for_a_different_account(hass) -> None:
     entry = _entry(hass)
-    result = await _reauth(hass, entry, {CONF_API_KEY: "new-key"}, accounts=("A-9",))
+    result = await _reauth(
+        hass, entry, {CONF_API_KEY: "sk_live_new"}, accounts=("A-9",)
+    )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_account"
-    assert entry.data[CONF_API_KEY] == "old-key"
+    assert entry.data[CONF_API_KEY] == "sk_live_old"
 
 
 async def test_reauth_shows_an_error_for_a_bad_key(hass) -> None:
@@ -208,12 +210,12 @@ async def test_reauth_shows_an_error_for_a_bad_key(hass) -> None:
     result = await _reauth(
         hass,
         entry,
-        {CONF_API_KEY: "bad"},
+        {CONF_API_KEY: "sk_live_bad"},
         token_error=InvalidAuthError("rejected"),
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
-    assert entry.data[CONF_API_KEY] == "old-key"
+    assert entry.data[CONF_API_KEY] == "sk_live_old"
 
 
 # --- reconfigure
