@@ -225,8 +225,11 @@ An account has **one** live API key, and E.ON only shows it in full **once**, wh
 Use a computer for this, because phone and tablet browsers have no console.
 
 1. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard)
-2. Open the browser console (F12, then the **Console** tab). Chrome may ask you to type `allow pasting` first
-3. Copy the script below with the copy button in its top right corner, paste it into the console and press Enter
+2. Open the browser console (F12, then the **Console** tab). Chrome and Firefox may ask you to type `allow pasting` before you can paste
+3. Open **Show the script** below, copy it with the copy button in the code block's top right corner, paste it into the console and press Enter
+
+<details>
+<summary>Show the script</summary>
 
 <!-- Kept identical to scripts/get_api_key.js by tests/test_readme_snippet.py -->
 ```js
@@ -342,6 +345,8 @@ Use a computer for this, because phone and tablet browsers have no console.
   }
 })();
 ```
+
+</details>
 
 What happens next:
 
