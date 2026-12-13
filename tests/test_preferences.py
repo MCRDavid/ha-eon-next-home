@@ -408,7 +408,12 @@ async def test_a_write_is_read_back_shown_and_announced(hass, make_coord) -> Non
     )
     sleep.assert_not_awaited()
     assert coord._prefs_writing == 0
-    assert held == {"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
+    assert held == {
+        "target_charge": 100,
+        "ready_by": "04:00",
+        "same_every_day": True,
+        "vehicle_id": "DEV1",
+    }
     # The entities show the confirmed values straight away, not after the next poll
     assert coord.data["vehicleChargingPreferences"]["weekdayTargetSoc"] == 100
     assert coord.data["vehicleChargingPreferences"]["weekdayTargetTime"] == "04:00"
@@ -1080,7 +1085,12 @@ async def test_replan_moves_the_target_and_puts_it_back(hass, make_coord) -> Non
     ):
         held = await coord.async_replan()
     assert _sent(mutate) == [("04:00", 95), ("04:00", 100)]
-    assert held == {"target_charge": 100, "ready_by": "04:00", "same_every_day": True}
+    assert held == {
+        "target_charge": 100,
+        "ready_by": "04:00",
+        "same_every_day": True,
+        "vehicle_id": "DEV1",
+    }
     refresh.assert_awaited_once()
     await hass.async_block_till_done()
     assert events == []

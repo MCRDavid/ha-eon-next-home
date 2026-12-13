@@ -601,7 +601,12 @@ async def test_a_failed_write_does_not_start_quick_polling(make_coord) -> None:
 
 # ── wait_for_plan on the actions ───────────────────────────────────────────────
 
-HELD = {"target_charge": 80, "ready_by": "07:00", "same_every_day": True}
+HELD = {
+    "target_charge": 80,
+    "ready_by": "07:00",
+    "same_every_day": True,
+    "vehicle_id": "DEV2",
+}
 NEW = {"changed": True, **describe_plan([LATE])}
 
 
@@ -698,6 +703,8 @@ async def test_replan_can_wait_for_the_plan(hass, actions) -> None:
 
 async def test_a_given_vehicle_is_the_one_waited_for(hass, actions) -> None:
     coordinator, _ = actions
+    # The guarded write only succeeds on that car, so that's the one read back
+    coordinator.async_replan.return_value = {**HELD, "vehicle_id": "car"}
     await hass.services.async_call(
         DOMAIN,
         SERVICE_REPLAN,
@@ -812,6 +819,29 @@ async def test_the_write_is_made_when_the_linked_car_cant_be_read(
     )
     coordinator.async_planned_dispatches.assert_not_awaited()
     coordinator.polled_plan.assert_called_once_with("DEV1")
+    # The write went to DEV2 (read back from E.ON), not the last poll's DEV1, so
+    # it's DEV2's plan that's waited for, and DEV1's polled plan can't stand in
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        None, "DEV2", compared=False
+    )
+
+
+async def test_the_polled_plan_stands_in_when_the_write_went_to_that_car(
+    hass, actions
+) -> None:
+    coordinator, _ = actions
+    coordinator.async_linked_vehicle_id.side_effect = UpdateFailed("Too many requests")
+    coordinator.async_set_charge_preferences.return_value = {
+        **HELD,
+        "vehicle_id": "DEV1",
+    }
+    coordinator.async_wait_for_new_plan.side_effect = None
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_CHARGE_PREFERENCES,
+        {"ready_by": "07:00", "wait_for_plan": True},
+        blocking=True,
+    )
     coordinator.async_wait_for_new_plan.assert_awaited_once_with(
         [BOOST], "DEV1", compared=False
     )

@@ -129,12 +129,13 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
         # Raise rather than log, so the UI and any automation calling the
         # service see that E.ON didn't take the change
         verb = "start" if action == "BOOST" else "cancel"
-        device_id = self.coordinator.device_id
-        if not device_id:
-            self._rollback()
-            raise HomeAssistantError(
-                f"Can't {verb} the boost charge: the EV's device ID isn't known yet"
+        try:
+            device_id = await _linked_device_id(
+                self.coordinator, f"{verb} the boost charge"
             )
+        except HomeAssistantError:
+            self._rollback()
+            raise
         try:
             await self.coordinator.async_graphql_mutation(
                 MUTATION_BOOST_CHARGE,
@@ -207,11 +208,7 @@ class EonNextEVSmartControlSwitch(
         # Raise rather than log, so the UI and any automation calling the
         # service see that E.ON didn't take the change
         verb = "resume" if on else "suspend"
-        device_id = self.coordinator.ev_device_id or self.coordinator.device_id
-        if not device_id:
-            raise HomeAssistantError(
-                f"Can't {verb} smart charging: the EV's device ID isn't known yet"
-            )
+        device_id = await _linked_device_id(self.coordinator, f"{verb} smart charging")
         self._optimistic_on = on
         self.async_write_ha_state()
         try:
@@ -226,3 +223,21 @@ class EonNextEVSmartControlSwitch(
                 f"Couldn't {verb} E.ON smart charging: {err}"
             ) from err
         await self.coordinator.async_request_refresh()
+
+
+async def _linked_device_id(coordinator: EonNextEVCoordinator, what: str) -> str:
+    """The car E.ON reports as linked right now, read fresh rather than polled.
+
+    With two cars on one account, the car seen at the last poll may not be the
+    one linked now, and a command sent to it would act on the other car. what
+    completes the error messages, e.g. "suspend smart charging".
+    """
+    try:
+        device_id = await coordinator.async_linked_vehicle_id()
+    except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+        raise HomeAssistantError(
+            f"Couldn't {what}: couldn't check which car E.ON Next is linked to: {err}"
+        ) from err
+    if not device_id:
+        raise HomeAssistantError(f"Can't {what}: E.ON Next has no car linked")
+    return device_id

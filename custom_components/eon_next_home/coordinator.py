@@ -641,7 +641,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             )
         if announce and normalise_schedules(previous) != expected:
             self._fire_preferences_changed("home_assistant", previous, schedules, ev)
-        return held
+        # The car read back holding them: the one the write went to
+        return {**held, "vehicle_id": device_id}
 
     def _show_schedules(
         self, device_id: str | None, schedules: list[dict[str, Any]]
