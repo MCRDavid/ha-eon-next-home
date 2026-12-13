@@ -166,6 +166,10 @@ class RidesOutBlips:
         return self.data
 
 
+class GraphQLError(UpdateFailed):
+    """E.ON answered the request, but with errors (a rate limit among them)."""
+
+
 class TokenRefreshError(UpdateFailed):
     """Getting a new token failed: a slow or failing token exchange.
 
@@ -443,7 +447,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 )  # pragma: no mutate: None and False are both falsy
             except TargetChangedError as err:
                 # Someone set a target of their own after the nudge: keep it
-                # rather than putting the old one back over it
+                # rather than putting the old one back over it. One set to the
+                # nudged value itself can't be told from the nudge (E.ON gives
+                # no revision to compare), so that one is still restored
                 raise HomeAssistantError(
                     f"E.ON Next's target charge was changed to {err.found} while "
                     f"re-planning, so it was kept rather than put back to {target}%"
@@ -1124,7 +1130,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 )
             msgs = [_describe_graphql_error(e) for e in result["errors"]]
             prefix = "GraphQL mutation failed" if mutation else "GraphQL errors"
-            raise UpdateFailed(f"{prefix}: {'; '.join(msgs)}")
+            raise GraphQLError(f"{prefix}: {'; '.join(msgs)}")
 
         return result.get("data", {})
 

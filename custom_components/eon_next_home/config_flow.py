@@ -194,9 +194,10 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(account_number)
             self._abort_if_unique_id_configured()
             data = {**entry.data, CONF_ACCOUNT_NUMBER: account_number}
-            # The cached device belongs to the old account, and so does how far
-            # a part-done re-import of its readings got
+            # The cached device belongs to the old account, and so does its
+            # readings import: the new one's starts as a fresh setup's does
             data.pop(CONF_DEVICE_ID, None)
+            data.pop(CONF_STATISTICS_VERSION, None)
             data.pop(CONF_BACKFILL_PROGRESS, None)
             return self.async_update_reload_and_abort(
                 entry,

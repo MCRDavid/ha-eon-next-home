@@ -65,6 +65,7 @@ from .const import (
 from .coordinator import (
     RATE_LIMIT_ERROR,
     EonNextEVCoordinator,
+    GraphQLError,
     RidesOutBlips,
     TokenRefreshError,
 )
@@ -502,18 +503,20 @@ def _whole_hours(span: timedelta) -> int:
     return int(span.total_seconds() // 3600)  # pragma: no mutate: same for x > 0
 
 
+class PagingError(UpdateFailed):
+    """E.ON's pages for a readings query never came to an end."""
+
+
 def _only_this_fuel(err: UpdateFailed) -> bool:
     """Whether a failed fuel import leaves the other fuel worth trying.
 
-    True when E.ON answered but with an error for this query (or its paging
-    went wrong). Not when the request itself failed (no connection, a timeout,
-    an HTTP error), a token couldn't be had or E.ON is rate limiting: those
-    would only fail again for the next fuel, and cost more requests doing so.
+    Only when E.ON answered this fuel's query with an error of its own, or its
+    paging went wrong. Anything else (no connection, a timeout, an HTTP error,
+    no token, a CDN pause, rate limiting) would only fail again for the next
+    fuel, and cost more requests doing so.
     """
-    return (
-        err.__cause__ is None
-        and not isinstance(err, TokenRefreshError)
-        and RATE_LIMIT_ERROR not in str(err)
+    return isinstance(err, (GraphQLError, PagingError)) and RATE_LIMIT_ERROR not in str(
+        err
     )
 
 
@@ -614,9 +617,12 @@ class EonNextConsumptionCoordinator(
                     self._last_import[fuel] = dt_util.utcnow()
                     self._imported_to[fuel] = latest[fuel]
                 except UpdateFailed as err:
-                    failed = failed or err
                     if not _only_this_fuel(err):
+                        # What stops the run decides how it's retried (a rate
+                        # limit is ridden out), whatever failed before it
+                        failed = err
                         break
+                    failed = failed or err
                     _LOGGER.debug(
                         "E.ON Next refused the %s readings; importing the rest: %s",
                         fuel,
@@ -860,19 +866,10 @@ class EonNextConsumptionCoordinator(
         if not firsts:
             return
 
-        # A reading E.ON sends twice (in one response, or either side of a
-        # window or split boundary) is only counted once, in the day totals
-        # and the statistics alike. Only an exact copy counts as one: readings
-        # carry no meter, so a property with two meters sends two different
-        # readings for each half-hour, and both are real. Only this window's
-        # and the last one's are remembered, which is as far as a repeat reaches
-        seen: set[tuple[str, Reading]] = set()
-        seen_before: set[tuple[str, Reading]] = set()
         # Whole hours, so no hour is split between two windows
         chunk_start = _floor_hour(max(start, min(firsts.values())))
         while chunk_start < end:
             chunk_end = min(chunk_start + timedelta(days=MEASUREMENTS_CHUNK_DAYS), end)
-            seen_before, seen = seen, set()
             readings: list[Reading] = []
             for property_id, first in firsts.items():
                 if first >= chunk_end:
@@ -884,18 +881,7 @@ class EonNextConsumptionCoordinator(
                     chunk = await self._async_refetch_by_day(
                         property_id, fuel, chunk_start, chunk_end
                     )
-                for reading in chunk:
-                    key = (property_id, reading)
-                    if key in seen or key in seen_before:
-                        _LOGGER.debug(
-                            "E.ON Next sent the %s half-hour from %s twice; "
-                            "counting it once",
-                            fuel,
-                            reading.start,
-                        )
-                        continue
-                    seen.add(key)
-                    readings.append(replace(reading, property_id=property_id))
+                readings += [replace(r, property_id=property_id) for r in chunk]
             yield chunk_end, readings
             chunk_start = chunk_end
             if chunk_start < end:
@@ -968,7 +954,7 @@ class EonNextConsumptionCoordinator(
         below that the error is raised and the import tries again later.
         """
         try:
-            return await self._async_query_measurements(
+            readings = await self._async_query_measurements(
                 property_id, fuel, start, end, limit
             )
         except UpdateFailed as err:
@@ -992,6 +978,21 @@ class EonNextConsumptionCoordinator(
             return first_half + await self._async_query_split_on_timeout(
                 property_id, fuel, middle, end, limit
             )
+        # Only the half-hours that start in this range: one E.ON also sends from
+        # either side of it belongs to the neighbouring range, so it would
+        # otherwise be counted twice where two ranges meet (window, day or split
+        # boundaries). Readings carry no meter, so this is how a repeat is told
+        # apart from a second meter's reading for the same half-hour
+        kept = [r for r in readings if start <= r.start < end]
+        if len(kept) < len(readings):
+            _LOGGER.debug(
+                "Left out %d %s readings from outside %s to %s",
+                len(readings) - len(kept),
+                fuel,
+                start,
+                end,
+            )
+        return kept
 
     async def _async_query_measurements(
         self, property_id: str, fuel: str, start: datetime, end: datetime, limit: int
@@ -1022,12 +1023,12 @@ class EonNextConsumptionCoordinator(
             after = page["endCursor"]
             # A cursor seen before would only fetch the same pages round again
             if after in cursors:
-                raise UpdateFailed(
+                raise PagingError(
                     f"E.ON Next's {fuel} readings for {start} to {end} kept "
                     f"returning to the same page"
                 )
             cursors.add(after)
-        raise UpdateFailed(
+        raise PagingError(
             f"E.ON Next's {fuel} readings for {start} to {end} ran past "
             f"{MEASUREMENTS_MAX_PAGES} pages"
         )

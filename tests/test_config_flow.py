@@ -383,7 +383,7 @@ async def test_options_reject_an_interval_below_the_minimum(hass) -> None:
         )
 
 
-async def test_reconfigure_drops_the_old_accounts_import_progress(hass) -> None:
+async def test_reconfigure_starts_the_new_accounts_import_afresh(hass) -> None:
     # The new account's readings mustn't resume from where the old one's got to
     entry = _entry(
         hass,
@@ -396,7 +396,6 @@ async def test_reconfigure_drops_the_old_accounts_import_progress(hass) -> None:
         hass, entry, {CONF_ACCOUNT_NUMBER: "A-2"}, accounts=("A-1", "A-2")
     )
     assert entry.data[CONF_ACCOUNT_NUMBER] == "A-2"
+    # As for a fresh setup: no version, so the new account is imported in full
     assert CONF_BACKFILL_PROGRESS not in entry.data
-    # Statistics are named after the account, so the new one's start empty and
-    # are imported in full whatever this says
-    assert entry.data[CONF_STATISTICS_VERSION] == 1
+    assert CONF_STATISTICS_VERSION not in entry.data
