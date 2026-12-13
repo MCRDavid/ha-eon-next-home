@@ -28,7 +28,7 @@
 
 If you have a smart meter, the integration imports your half-hourly electricity and gas usage, and what E.ON Next charged for it, into Home Assistant's long-term statistics. No extra hardware is needed.
 
-E.ON Next only receives meter readings once a day, so the data is **1–2 days behind**. That's why it's imported as statistics against the half-hour it belongs to, rather than as a live sensor. On first setup it backfills everything back to when your E.ON Next supply started, which can take a minute. If that first import is interrupted, the next run carries on where it stopped. After that it checks for new readings once a day (and on each Home Assistant start), and re-imports the last 3 days each time so late or corrected readings are picked up.
+E.ON Next only receives meter readings once a day, so the data is **1–2 days behind**. That's why it's imported as statistics against the half-hour it belongs to, rather than as a live sensor. On first setup it backfills everything back to when your E.ON Next supply started, which can take a minute. If that first import is interrupted, the next run carries on where it stopped. After that it imports each day's readings soon after E.ON publishes them: a day's readings aren't looked for until 12 hours after it ends, then are checked for every 2 hours until they arrive (every 6 hours while a fuel's readings are stale), and it goes quiet until the next day's are due. Each fuel is checked on its own, so while gas is still to come, electricity isn't fetched again. Each Home Assistant start also runs an import, and every import re-fetches the last 3 days so late or corrected readings are picked up.
 
 To use it, go to **Settings → Dashboards → Energy**:
 
@@ -68,7 +68,7 @@ Each fuel gets its own device, **E.ON Next Electricity Meter** and **E.ON Next G
 | Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
 | Tariff Ends | When your tariff agreement ends (unknown for a tariff with no end date). Agreements end at midnight, so attribute `last_day` is the last day the tariff covers - the day before. Attributes `tariff` and `renewed` (E.ON already shows the tariff that follows it) too. Six weeks before the end, if nothing follows it yet, a repair appears in Settings → System → Repairs; it clears by itself once E.ON shows your next tariff | — |
 | Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
-| Readings Stale | On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` | Diagnostic |
+| Readings Stale | On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` | Diagnostic |
 | Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
 | Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
 | Status | Smart meter status, e.g. `commissioned`. Attributes `smets_version`, `payment_mode` and, on the electricity meter, `network_devices` (everything on the meter's home area network: comms hub, in-home display, consumer access device). Disabled by default | Diagnostic |
@@ -109,8 +109,8 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 | Entity | Description |
 |--------|-------------|
-| Boost Charge | Start or cancel an immediate full-rate charge |
-| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume |
+| Boost Charge | Start or cancel an immediate full-rate charge. Goes to the car E.ON reports as linked at that moment (read just before, not taken from the last poll); with no car linked it does nothing |
+| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Like Boost Charge, it acts on the car E.ON reports as linked at that moment |
 
 ### 🔢 Numbers
 
@@ -130,8 +130,12 @@ E.ON keeps the target charge and ready-by time together, so changing one sends t
 
 | Action | What it does |
 |--------|--------------|
-| `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100% in steps of 5), the ready-by time (`ready_by`, hours and minutes: seconds are dropped) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds |
-| `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards. Refuses if E.ON holds no charging preferences, rather than creating some |
+| `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100% in steps of 5), the ready-by time (`ready_by`, hours and minutes: seconds are dropped) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds, with the `vehicle_id` of the car it went to |
+| `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards, with the `vehicle_id` of the car it went to. Refuses if E.ON holds no charging preferences, rather than creating some |
+
+To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is the `vehicle_id` attribute of the Vehicle sensor while E.ON is linked to that car: with two cars on one account, link each in the E.ON Next app once to note its ID. If E.ON switches car between the two steps of a replan, the first car is left 5% off its target and the action's error says so.
+
+Without it, both actions write to the car E.ON reports as linked at that moment, read just before the write, rather than the one seen at the last poll, and with no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
 
 Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
 
@@ -218,7 +222,146 @@ Or by hand:
 
 ### Getting your API key
 
-In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key. E.ON Next's website doesn't display it, so this repo includes a small script that reads it, or creates one, using your signed-in browser session:
+In October 2026 E.ON Next moved sign-in to a new verification-code login and stopped accepting email and password from integrations. You now need an account API key (it starts with `sk_live_`). E.ON Next's website and app don't display it, but a short script can get it using the sign-in your browser already has. It only talks to E.ON Next's own API.
+
+An account has **one** live API key, and E.ON only shows it in full **once**, when it's created. If you already use one elsewhere (e.g. Predbat or EnergyDock) and saved it, use that same key.
+
+Use a computer for this, because phone and tablet browsers have no console.
+
+1. Sign in at [eonnext.com/dashboard](https://www.eonnext.com/dashboard)
+2. Open the browser console (F12, then the **Console** tab). Chrome and Firefox may ask you to type `allow pasting` before you can paste
+3. Open **Show the script** below, copy it with the copy button in the code block's top right corner, paste it into the console and press Enter
+
+<details>
+<summary>Show the script</summary>
+
+<!-- Kept identical to scripts/get_api_key.js by tests/test_readme_snippet.py -->
+```js
+// Get your E.ON Next account API key for the E.ON Next Home integration.
+//
+// Sign in at https://www.eonnext.com/dashboard on a computer, open the
+// browser console (F12, then Console), paste this whole script and press Enter.
+//
+// It reuses the sign-in your browser already has and only talks to E.ON
+// Next's own API. If the account has no key it offers to create one. E.ON
+// only shows a key in full once, when it's created, so if one already exists
+// it tells you how it starts and offers to replace it.
+(async () => {
+  const API = "https://api.eonnext-kraken.energy/v1/graphql/";
+  // The E.ON Next website's own public sign-in app ID. It's the same for every
+  // customer and only tells us where the website saved your sign-in.
+  const CLIENT_ID = "OrFeFacHUoXK2afczePYMLCRMXpwRxzW";
+
+  const notExpired = (jwt) => {
+    try {
+      const b64 = jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      return JSON.parse(atob(b64)).exp * 1000 > Date.now() + 30000;
+    } catch {
+      return false;
+    }
+  };
+
+  // Same order the E.ON Next website uses: its Kraken token, then the Auth0 id token.
+  const candidates = [localStorage.getItem("jwtToken")];
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(`@@auth0spajs@@::${CLIENT_ID}`) && key.endsWith("@@user@@")) {
+      try {
+        candidates.push(JSON.parse(localStorage.getItem(key)).id_token);
+      } catch {}
+    }
+  }
+  const token = candidates.find((t) => t && notExpired(t));
+  if (!token) {
+    alert("No E.ON Next sign-in found. Sign in at www.eonnext.com/dashboard, reload the page, then run this again.");
+    return;
+  }
+
+  const graphql = async (query) => {
+    const res = await fetch(API, {
+      method: "POST",
+      headers: { Authorization: token, "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    });
+    const body = await res.json();
+    if (body.errors) throw new Error(body.errors.map((e) => e.message).join("; "));
+    return body.data;
+  };
+
+  const show = async (key) => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(key);
+      copied = true;
+    } catch {}
+    const advice = [
+      "Paste it into Home Assistant when E.ON Next Home asks for an API key.",
+      "Save it in your password manager now: E.ON won't show it in full again,",
+      "and anyone with it can read and change your account.",
+    ];
+    console.log(
+      "\n\nYour E.ON Next API key:\n\n%c" + key + "%c\n\n" + advice.join("\n") + "\n\n",
+      "font-size:1.4em;font-weight:bold;font-family:monospace;padding:4px 8px;border:1px solid",
+      "",
+    );
+    prompt(
+      (copied ? "Your API key has been copied to the clipboard. " : "Copy your API key from the box below. ") +
+        "It's also shown in the console.\n\n" + advice.join(" "),
+      key,
+    );
+  };
+
+  try {
+    const { viewer } = await graphql("{ viewer { liveSecretKey } }");
+    const current = viewer.liveSecretKey;
+    if (current && !current.includes("*")) {
+      await show(current);
+      return;
+    }
+    if (current) {
+      // E.ON hides all but the start of an existing key, e.g. sk_live_AbCd*****
+      const hint = current.replace(/\*+$/, "");
+      const answer = prompt(
+        `This account already has an API key starting ${hint}\n\n` +
+          "E.ON only shows a key in full once, when it's created. If you saved it " +
+          "(check your password manager for a key starting like this), press Cancel " +
+          "and use that.\n\n" +
+          "Otherwise you can replace it. The old key stops working straight away " +
+          "everywhere it's used (Home Assistant, Predbat and so on).\n\n" +
+          "To replace it, type REPLACE below and press OK. Press Cancel to keep it.",
+      );
+      if ((answer || "").trim().toUpperCase() !== "REPLACE") {
+        console.log("Your existing API key was not changed.");
+        return;
+      }
+    } else if (
+      !confirm(
+        "This account has no API key yet.\n\n" +
+          "Press OK to create one now, or Cancel to stop without changing anything.",
+      )
+    ) {
+      console.log("No API key created.");
+      return;
+    }
+    const data = await graphql("mutation { regenerateSecretKey { key } }");
+    await show(data.regenerateSecretKey.key);
+  } catch (err) {
+    alert(`E.ON Next returned an error: ${err.message}`);
+  }
+})();
+```
+
+</details>
+
+What happens next:
+
+- **No key yet:** you're asked first. Press **OK** to create one, or **Cancel** to stop
+- **Key already exists:** E.ON only shows how it starts, e.g. `sk_live_AbCd`, so you can find it in your password manager. If you can't, type `REPLACE` and press **OK** to create a new one. The old key stops working straight away everywhere it's used
+- Your new key is shown in a box ready to copy. It's also copied to the clipboard and printed on its own line in the console
+
+Paste the key into Home Assistant, and **save it in your password manager**. E.ON won't show it in full again, and anyone with it can read and change your account. Please read the script before running it, as you should with anything you paste into a browser.
+
+<details>
+<summary>Prefer Python? Use scripts/get_api_key.py instead</summary>
 
 1. Sign in at [eonnext.com](https://www.eonnext.com) and open your browser's developer tools (F12) on the **Network** tab
 2. Click around your account until a request to `api.eonnext-kraken.energy/v1/graphql/` appears, and copy the value of its **Authorization** request header (it's valid for about an hour)
@@ -228,9 +371,9 @@ In October 2026 E.ON Next moved sign-in to a new verification-code login and sto
    python scripts/get_api_key.py
    ```
 
-4. Copy the `sk_live_…` key it prints into Home Assistant
+4. Copy the `sk_live_…` key it prints into Home Assistant. Add `--regenerate` to replace an existing key
 
-An account has **one** live API key. If you already use one elsewhere (e.g. Predbat or EnergyDock), use that same key. Creating a new one stops the old key working everywhere.
+</details>
 
 ### Upgrading from 1.1.4 or earlier
 
@@ -239,6 +382,14 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 ### Device name
 
 The integration's device is called **E.ON Next**, so its entities are named e.g. "E.ON Next Target Charge" and keep their names if you link E.ON to another car. Installs set up before this change keep the device named after the car, as before, so nothing you have is renamed. You can rename the device yourself in **Settings → Devices & Services** either way.
+
+### Removing the integration
+
+1. Go to **Settings → Devices & Services** and open **E.ON Next Home**
+2. Click the **⋮** menu on the entry and choose **Delete**
+3. If you installed through the Marketplace, open **Settings → Marketplace** (HACS on Home Assistant before 2026.11), find **E.ON Next Home**, click **⋮** → **Remove**, then restart Home Assistant. For a manual install, delete `config/custom_components/eon_next_home/` and restart
+
+The imported electricity and gas statistics stay in your history after removal, so past days in the Energy dashboard aren't lost. Remove them from **Settings → Dashboards → Energy** if you no longer want them shown. Your API key keeps working for anything else that uses it.
 
 ---
 
@@ -254,7 +405,7 @@ The integration's device is called **E.ON Next**, so its entities are named e.g.
 ## How it works
 
 - All reads and writes use the **Kraken GraphQL API** (`api.eonnext-kraken.energy`) — the same endpoint E.ON Next's app backend is built on
-- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings once a day and meter details (make, model, firmware) once a day
+- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings as each day's are due (see above) and meter details (make, model, firmware) once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
 - **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval

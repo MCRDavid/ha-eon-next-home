@@ -25,6 +25,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from .account import EonNextAccountCoordinator
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
+    ATTR_EXPECTED_VEHICLE_ID,
     ATTR_READY_BY,
     ATTR_TARGET_CHARGE,
     ATTR_WAIT_FOR_PLAN,
@@ -65,6 +66,9 @@ SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
     vol.Schema(
         {
             vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+            vol.Optional(ATTR_EXPECTED_VEHICLE_ID): vol.All(
+                cv.string, vol.Strip, vol.Length(min=1)
+            ),
             vol.Optional(ATTR_TARGET_CHARGE): vol.All(
                 vol.Coerce(int), vol.Range(min=10, max=100), _in_steps_of_5
             ),
@@ -77,6 +81,9 @@ SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
 REPLAN_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Optional(ATTR_EXPECTED_VEHICLE_ID): vol.All(
+            cv.string, vol.Strip, vol.Length(min=1)
+        ),
         vol.Optional(ATTR_WAIT_FOR_PLAN, default=False): cv.boolean,
     }
 )
@@ -97,9 +104,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         coordinator = _coordinator_for(hass, call)
         ready_by = call.data.get(ATTR_READY_BY)
 
-        async def write() -> dict[str, Any]:
+        async def write(vehicle_id: str | None) -> dict[str, Any]:
             held = await coordinator.async_set_charge_preferences(
                 target_soc=call.data.get(ATTR_TARGET_CHARGE),
+                expected_vehicle_id=vehicle_id,
                 ready_by=ready_by.strftime("%H:%M") if ready_by else None,
             )
             # E.ON re-plans after a change; pick the new slots up
@@ -110,7 +118,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def _replan(call: ServiceCall) -> ServiceResponse:
         coordinator = _coordinator_for(hass, call)
-        return await _with_plan(coordinator, call, coordinator.async_replan)
+
+        async def write(vehicle_id: str | None) -> dict[str, Any]:
+            return await coordinator.async_replan(vehicle_id)
+
+        return await _with_plan(coordinator, call, write)
 
     hass.services.async_register(
         DOMAIN,
@@ -132,7 +144,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _with_plan(
     coordinator: EonNextEVCoordinator,
     call: ServiceCall,
-    write: Callable[[], Awaitable[dict[str, Any]]],
+    write: Callable[[str | None], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any]:
     """Make the write; with wait_for_plan, also wait for E.ON's new plan.
 
@@ -140,25 +152,44 @@ async def _with_plan(
     still counts. The wait happens after the write has released its lock, so
     the entities can be changed meanwhile. If the plan can't be read before
     the write, the write is still made; the last poll's plan then decides
-    when to stop waiting, and the plan is returned without a comparison.
+    when to stop waiting if it was for the car the write went to, and the
+    plan is returned without a comparison. The plan waited for is always
+    that of the car written to, as read back from E.ON.
+
+    write is given the car it must go to (None for whichever is linked).
     """
+    expected = call.data.get(ATTR_EXPECTED_VEHICLE_ID)
     if not call.data[ATTR_WAIT_FOR_PLAN]:
-        return await write()
-    # The car the plan is for: if E.ON switches car while waiting, the new
-    # car's plan can't be compared with this one's
-    device_id = coordinator.device_id
-    before: list[dict[str, Any]] | None
+        return await write(expected)
+    # The car the plan is for, read fresh. The write is held to the same car,
+    # so the plan waited for is always that of the car written to: if E.ON
+    # switches car first, the write is refused and nothing is changed
+    vehicle_id = expected
+    before: list[dict[str, Any]] | None = None
     compared = True
+    polled_car: str | None = None
     try:
-        before = await coordinator.async_planned_dispatches(device_id)
+        if vehicle_id is None:
+            vehicle_id = await coordinator.async_linked_vehicle_id()
+        before = await coordinator.async_planned_dispatches(vehicle_id)
     except UpdateFailed as err:
         # Still make the write, as without wait_for_plan. The last poll's plan
         # stands in to tell when E.ON has re-planned (so the old plan, or one
         # caught mid-clear, isn't returned), but it may be out of date, so the
         # plan is returned without a comparison (changed is None)
         _LOGGER.debug("Couldn't read E.ON Next's plan before the change: %s", err)
-        before, compared = coordinator.polled_plan(device_id), False
-    result = await write()
+        compared = False
+        # Taken now, before the write asks for a refresh
+        polled_car = vehicle_id or coordinator.device_id
+        before = coordinator.polled_plan(polled_car)
+    result = await write(vehicle_id)
+    # Wait for the plan of the car the write went to, as read back from E.ON:
+    # if the linked car couldn't be read first, the write found it itself, and
+    # it may not be the car seen at the last poll
+    device_id = result.get("vehicle_id") or vehicle_id
+    if device_id != polled_car and not compared:
+        # The last poll's plan only stands in if it was for that car
+        before = None
     plan = await coordinator.async_wait_for_new_plan(
         before, device_id, compared=compared
     )
