@@ -15,9 +15,11 @@ from custom_components.eon_next_home.auth import InvalidAuthError
 from custom_components.eon_next_home.const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
+    CONF_BACKFILL_PROGRESS,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
+    CONF_STATISTICS_VERSION,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
@@ -217,6 +219,26 @@ async def test_reauth_keeps_the_car_named_device_flag(hass) -> None:
     assert entry.data[CONF_NAME_DEVICE_AFTER_VEHICLE] is True
 
 
+async def test_reauth_keeps_how_far_the_readings_import_got(hass) -> None:
+    # A new key for the same account: losing these would start a two-year
+    # re-import, or a part-done one again from the beginning
+    progress = {"gas": "2026-01-01T00:00:00+00:00"}
+    entry = _entry(
+        hass,
+        **{CONF_STATISTICS_VERSION: 1, CONF_BACKFILL_PROGRESS: progress},
+    )
+    await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
+    assert entry.data[CONF_STATISTICS_VERSION] == 1
+    assert entry.data[CONF_BACKFILL_PROGRESS] == progress
+
+
+async def test_reauth_adds_no_import_state_an_entry_never_had(hass) -> None:
+    entry = _entry(hass)
+    await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
+    assert CONF_STATISTICS_VERSION not in entry.data
+    assert CONF_BACKFILL_PROGRESS not in entry.data
+
+
 async def test_reauth_refuses_a_key_for_a_different_account(hass) -> None:
     entry = _entry(hass)
     result = await _reauth(
@@ -359,3 +381,22 @@ async def test_options_reject_an_interval_below_the_minimum(hass) -> None:
         await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_SCAN_INTERVAL: 1, CONF_ADAPTIVE_POLLING: False}
         )
+
+
+async def test_reconfigure_drops_the_old_accounts_import_progress(hass) -> None:
+    # The new account's readings mustn't resume from where the old one's got to
+    entry = _entry(
+        hass,
+        **{
+            CONF_STATISTICS_VERSION: 1,
+            CONF_BACKFILL_PROGRESS: {"gas": "2026-01-01T00:00:00+00:00"},
+        },
+    )
+    await _reconfigure(
+        hass, entry, {CONF_ACCOUNT_NUMBER: "A-2"}, accounts=("A-1", "A-2")
+    )
+    assert entry.data[CONF_ACCOUNT_NUMBER] == "A-2"
+    assert CONF_BACKFILL_PROGRESS not in entry.data
+    # Statistics are named after the account, so the new one's start empty and
+    # are imported in full whatever this says
+    assert entry.data[CONF_STATISTICS_VERSION] == 1

@@ -66,6 +66,7 @@ def _coordinators(tariff, slots=()):
     )
     ev = SimpleNamespace(
         data={"plannedDispatches": list(slots)},
+        last_update_success=True,
         async_add_listener=lambda cb, *a: (
             listeners.append(cb) or (lambda: listeners.remove(cb))
         ),
@@ -202,6 +203,23 @@ def test_without_an_off_peak_rate_or_a_tariff() -> None:
         assert effective.extra_state_attributes == {"reason": None}
 
 
+def test_a_plan_that_cant_be_read_doesnt_make_it_cheap() -> None:
+    # The EV updates are failing (beyond the blips they ride out): the last plan
+    # read may have changed since, so only the tariff's own hours count
+    tariffs, ev = _coordinators(_tariff(), [DAYTIME_SLOT])
+    ev.last_update_success = False
+    cheap = bs.EonNextCheapRateBinarySensor(tariffs, ev)
+    effective = sn.EonNextEffectiveRateSensor(tariffs, ev)
+    with _at(NOW):
+        assert cheap.is_on is False
+        assert cheap.extra_state_attributes == {"reason": None}
+        assert effective.native_value == PEAK
+    # The overnight window doesn't depend on the plan
+    with _at(datetime(2026, 12, 5, 2, 0, tzinfo=UTC)):
+        assert cheap.is_on is True
+        assert cheap.extra_state_attributes == {"reason": "off_peak"}
+
+
 def test_no_ev_data_means_no_slots() -> None:
     tariffs, ev = _coordinators(_tariff())
     ev.data = None
@@ -260,7 +278,10 @@ def _setup_data(tariff):
     """hass.data for an account with no EV and only the given electricity tariff."""
     return SimpleNamespace(
         ev=SimpleNamespace(
-            has_ev=False, data=None, async_add_listener=lambda *a, **k: lambda: None
+            has_ev=False,
+            data=None,
+            last_update_success=True,
+            async_add_listener=lambda *a, **k: lambda: None,
         ),
         tariffs=SimpleNamespace(
             data={"electricity": tariff} if tariff else {},

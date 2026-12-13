@@ -51,6 +51,7 @@ from .const import (
     ISSUE_TARIFF_ENDING,
     MEASUREMENT_FILTERS,
     MEASUREMENTS_CHUNK_DAYS,
+    MEASUREMENTS_MAX_PAGES,
     MEASUREMENTS_MIN_SPLIT_HOURS,
     MEASUREMENTS_PAGE_SIZE,
     MEASUREMENTS_PROBE_DAYS,
@@ -439,10 +440,17 @@ class DayTotal:
         return dt_util.as_utc(dt_util.start_of_local_day(self.day + timedelta(days=1)))
 
     def is_complete_for(self, property_id: str) -> bool:
-        """Whether one property's readings cover the whole day."""
-        periods = self.periods.get(property_id, set())
-        covered = sum((end - start for start, end in periods), timedelta())
-        return covered >= self.end - self.start
+        """Whether one property's readings cover the whole day, with no gap.
+
+        Periods are joined up rather than added, so two that overlap can't make
+        up for a missing half-hour elsewhere in the day.
+        """
+        reached = self.start
+        for start, end in sorted(self.periods.get(property_id, set())):
+            if start > reached:
+                return False
+            reached = max(reached, end)
+        return reached >= self.end
 
 
 def _tally_days(days: dict[date, DayTotal], readings: list[Reading]) -> None:
@@ -492,6 +500,21 @@ def _floor_hour(when: datetime) -> datetime:
 
 def _whole_hours(span: timedelta) -> int:
     return int(span.total_seconds() // 3600)  # pragma: no mutate: same for x > 0
+
+
+def _only_this_fuel(err: UpdateFailed) -> bool:
+    """Whether a failed fuel import leaves the other fuel worth trying.
+
+    True when E.ON answered but with an error for this query (or its paging
+    went wrong). Not when the request itself failed (no connection, a timeout,
+    an HTTP error), a token couldn't be had or E.ON is rate limiting: those
+    would only fail again for the next fuel, and cost more requests doing so.
+    """
+    return (
+        err.__cause__ is None
+        and not isinstance(err, TokenRefreshError)
+        and RATE_LIMIT_ERROR not in str(err)
+    )
 
 
 def _is_gateway_timeout(err: UpdateFailed) -> bool:
@@ -580,11 +603,22 @@ class EonNextConsumptionCoordinator(
                 <= now + timedelta(minutes=CONSUMPTION_DUE_TOLERANCE)
             ] or self.fuels
             latest = {fuel: previous.get(fuel) for fuel in self.fuels}
-            try:
-                for fuel in due:
+            failed: UpdateFailed | None = None
+            for fuel in due:
+                try:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
                     self._last_import[fuel] = dt_util.utcnow()
-            except UpdateFailed as err:
+                except UpdateFailed as err:
+                    failed = failed or err
+                    if not _only_this_fuel(err):
+                        break
+                    _LOGGER.debug(
+                        "E.ON Next refused the %s readings; importing the rest: %s",
+                        fuel,
+                        err,
+                    )
+            if failed is not None:
+                err = failed
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
@@ -822,6 +856,10 @@ class EonNextConsumptionCoordinator(
         if not firsts:
             return
 
+        # A half-hour E.ON sends twice (in one response, or either side of a
+        # window or split boundary) is only counted once, in the day totals
+        # and the statistics alike
+        seen: set[tuple[str, datetime, datetime]] = set()
         # Whole hours, so no hour is split between two windows
         chunk_start = _floor_hour(max(start, min(firsts.values())))
         while chunk_start < end:
@@ -837,7 +875,18 @@ class EonNextConsumptionCoordinator(
                     chunk = await self._async_refetch_by_day(
                         property_id, fuel, chunk_start, chunk_end
                     )
-                readings += [replace(r, property_id=property_id) for r in chunk]
+                for reading in chunk:
+                    key = (property_id, reading.start, reading.end)
+                    if key in seen:
+                        _LOGGER.debug(
+                            "E.ON Next sent the %s half-hour from %s twice; "
+                            "counting it once",
+                            fuel,
+                            reading.start,
+                        )
+                        continue
+                    seen.add(key)
+                    readings.append(replace(reading, property_id=property_id))
             yield chunk_end, readings
             chunk_start = chunk_end
             if chunk_start < end:
@@ -941,7 +990,8 @@ class EonNextConsumptionCoordinator(
         """Return up to `limit` readings per page, following pages until done."""
         readings: list[Reading] = []
         after: str | None = None
-        while True:
+        cursors: set[str] = set()
+        for _ in range(MEASUREMENTS_MAX_PAGES):
             data = await self._ev.async_graphql_query(
                 QUERY_MEASUREMENTS,
                 {
@@ -961,3 +1011,14 @@ class EonNextConsumptionCoordinator(
             if limit == 1 or not page.get("hasNextPage") or not page.get("endCursor"):
                 return readings
             after = page["endCursor"]
+            # A cursor seen before would only fetch the same pages round again
+            if after in cursors:
+                raise UpdateFailed(
+                    f"E.ON Next's {fuel} readings for {start} to {end} kept "
+                    f"returning to the same page"
+                )
+            cursors.add(after)
+        raise UpdateFailed(
+            f"E.ON Next's {fuel} readings for {start} to {end} ran past "
+            f"{MEASUREMENTS_MAX_PAGES} pages"
+        )

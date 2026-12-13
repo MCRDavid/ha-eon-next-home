@@ -340,8 +340,14 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         ready_by: str | None,
         announce: bool,
         expected_vehicle_id: str | None,
+        expected_target: int | None = None,
     ) -> dict[str, Any]:
-        """async_set_charge_preferences, for a caller already holding _prefs_lock."""
+        """async_set_charge_preferences, for a caller already holding _prefs_lock.
+
+        With expected_target, nothing is sent unless E.ON still holds that
+        target (TargetChangedError): a replan uses it so a change made in the
+        E.ON Next app part-way through isn't overwritten.
+        """
         self._prefs_version += 1
         self._prefs_writing += 1
         try:
@@ -351,6 +357,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 self._show_schedules(ev.get("id"), _schedules_of(ev))
             previous = _schedules_of(ev)
             current = describe_preferences(previous)
+            if (
+                expected_target is not None
+                and current["target_charge"] != expected_target
+            ):
+                raise TargetChangedError(current["target_charge"])
             if target_soc is None:
                 target_soc = current["target_charge"] or DEFAULT_TARGET_SOC
             if ready_by is None:
@@ -402,11 +413,18 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             # Only the target is given: each write keeps the ready-by time E.ON holds
             try:
                 await self._async_write_preferences(
-                    nudge, None, False, vehicle_id
+                    nudge, None, False, vehicle_id, target
                 )  # pragma: no mutate: None and False are both falsy
             except ServiceValidationError:
                 # Refused before anything was written
                 raise
+            except TargetChangedError as err:
+                # Changed (in the E.ON Next app, say) since it was read above:
+                # nothing was sent, and that change makes E.ON plan again anyway
+                raise HomeAssistantError(
+                    f"E.ON Next's target charge changed from {target}% to "
+                    f"{err.found}% just before re-planning, so nothing was sent"
+                ) from err
             except VehicleSwitchedError as err:
                 # The nudge was sent, then E.ON reported another car
                 raise HomeAssistantError(
@@ -421,8 +439,15 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 ) from err
             try:
                 result = await self._async_write_preferences(
-                    target, None, False, vehicle_id
+                    target, None, False, vehicle_id, nudge
                 )  # pragma: no mutate: None and False are both falsy
+            except TargetChangedError as err:
+                # Someone set a target of their own after the nudge: keep it
+                # rather than putting the old one back over it
+                raise HomeAssistantError(
+                    f"E.ON Next's target charge was changed to {err.found}% while "
+                    f"re-planning, so it was kept rather than put back to {target}%"
+                ) from err
             except ServiceValidationError as err:
                 # The guard refused the restore: E.ON switched car after the nudge
                 raise HomeAssistantError(
@@ -493,6 +518,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         compared with this one's.
         """
         plan: list[dict[str, Any]] | None = None
+        earlier: list[dict[str, Any]] | None = None  # the plan read before `plan`
         settling: list[dict[str, Any]] | None = None
         failed: UpdateFailed | None = (
             None  # pragma: no mutate: always set before it is read
@@ -514,7 +540,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 )
             if looked is None:
                 continue
-            plan = looked
+            earlier, plan = plan, looked
             now = dt_util.utcnow()
             key = _live_key(plan, now)
             # Changed, and the same on the next look: E.ON has finished re-planning
@@ -533,7 +559,13 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             if compared and before is not None
             else None
         )
-        return {"changed": changed, **describe_plan(plan)}
+        # Whether the last two plans read agree: always so when a new plan
+        # ended the wait, but not when time ran out on one read only once, which
+        # E.ON may still have been part-way through making
+        settled = earlier is not None and _live_key(earlier, now) == _live_key(
+            plan, now
+        )
+        return {"changed": changed, "settled": settled, **describe_plan(plan)}
 
     def _start_busy(self) -> None:
         """Adaptive polling: poll every MIN_SCAN_INTERVAL minutes for a while now.
@@ -1114,6 +1146,15 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
 
 class VehicleSwitchedError(HomeAssistantError):
     """Preferences were sent, but E.ON then reported another car (or none)."""
+
+
+class TargetChangedError(HomeAssistantError):
+    """The target charge wasn't what a replan step expected, so nothing was sent."""
+
+    def __init__(self, found: int | None) -> None:
+        """Record the target E.ON holds now."""
+        super().__init__(f"E.ON Next's target charge is now {found}%")
+        self.found = found
 
 
 def _checked_vehicle(

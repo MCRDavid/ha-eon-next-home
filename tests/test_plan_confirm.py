@@ -377,7 +377,7 @@ async def test_a_new_plan_counts_once_two_looks_agree(make_coord) -> None:
     result, reads, sleep = await _wait(
         make_coord(), [EARLY], [[EARLY], [LATE], [LATE], [EARLY]]
     )
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": True, **describe_plan([LATE])}
     assert reads == 3
     assert sleep.await_args_list == [call(PLAN_CHECK_SECONDS)] * 3
 
@@ -385,7 +385,7 @@ async def test_a_new_plan_counts_once_two_looks_agree(make_coord) -> None:
 async def test_a_plan_caught_part_way_is_not_reported(make_coord) -> None:
     # Slots cleared, then the new ones added: the empty plan in between is not the answer
     result, reads, _ = await _wait(make_coord(), [EARLY], [[], [LATE], [LATE]])
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": True, **describe_plan([LATE])}
     assert reads == 3
 
 
@@ -393,13 +393,13 @@ async def test_a_plan_that_goes_back_is_waited_on(make_coord) -> None:
     result, reads, _ = await _wait(
         make_coord(), [EARLY], [[LATE], [EARLY], [EARLY], [BOOST], [BOOST]]
     )
-    assert result == {"changed": True, **describe_plan([BOOST])}
+    assert result == {"changed": True, "settled": True, **describe_plan([BOOST])}
     assert reads == 5
 
 
 async def test_no_new_plan_in_time(make_coord) -> None:
     result, reads, sleep = await _wait(make_coord(), [EARLY], [[EARLY]] * PLAN_CHECKS)
-    assert result == {"changed": False, **describe_plan([EARLY])}
+    assert result == {"changed": False, "settled": True, **describe_plan([EARLY])}
     assert reads == PLAN_CHECKS
     assert sleep.await_count == PLAN_CHECKS
 
@@ -408,7 +408,7 @@ async def test_a_new_plan_seen_only_at_the_last_look_still_counts(make_coord) ->
     result, reads, _ = await _wait(
         make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 1) + [[LATE]]
     )
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": False, **describe_plan([LATE])}
     assert reads == PLAN_CHECKS
 
 
@@ -418,7 +418,7 @@ async def test_a_failed_look_is_skipped(make_coord, caplog) -> None:
     )
     blip = UpdateFailed("Timed out waiting for E.ON Next")
     result, reads, _ = await _wait(make_coord(), [EARLY], [[LATE], blip, [LATE]])
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": True, **describe_plan([LATE])}
     assert reads == 3
     assert (
         "Couldn't check E.ON Next's plan, trying again: Timed out waiting for E.ON Next"
@@ -431,7 +431,7 @@ async def test_a_failed_last_look_reports_the_last_plan_read(make_coord) -> None
     result, _, _ = await _wait(
         make_coord(), [EARLY], [[EARLY]] * (PLAN_CHECKS - 2) + [[LATE], blip]
     )
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": False, **describe_plan([LATE])}
 
 
 async def test_every_look_failing_is_an_error(make_coord) -> None:
@@ -458,7 +458,7 @@ async def test_the_wait_is_ten_minutes_checked_every_30_seconds() -> None:
 
 async def test_a_first_plan_from_nothing(make_coord) -> None:
     result, _, _ = await _wait(make_coord(), [], [[EARLY], [EARLY]])
-    assert result == {"changed": True, **describe_plan([EARLY])}
+    assert result == {"changed": True, "settled": True, **describe_plan([EARLY])}
 
 
 async def test_a_slot_finishing_during_the_wait_is_not_a_new_plan(make_coord) -> None:
@@ -466,13 +466,13 @@ async def test_a_slot_finishing_during_the_wait_is_not_a_new_plan(make_coord) ->
     result, reads, _ = await _wait(
         make_coord(), [finished, LATE], [[LATE]] * PLAN_CHECKS
     )
-    assert result == {"changed": False, **describe_plan([LATE])}
+    assert result == {"changed": False, "settled": True, **describe_plan([LATE])}
     assert reads == PLAN_CHECKS
 
 
 async def test_a_new_plan_after_a_slot_finishes_still_counts(make_coord) -> None:
     result, _, _ = await _wait(make_coord(), [_ended(), EARLY], [[LATE], [LATE]])
-    assert result == {"changed": True, **describe_plan([LATE])}
+    assert result == {"changed": True, "settled": True, **describe_plan([LATE])}
 
 
 async def test_without_the_plan_before_the_first_settled_plan_is_returned(
@@ -480,7 +480,7 @@ async def test_without_the_plan_before_the_first_settled_plan_is_returned(
 ) -> None:
     # The plan couldn't be read before the write: nothing to compare with
     result, reads, _ = await _wait(make_coord(), None, [[], [LATE], [LATE], [EARLY]])
-    assert result == {"changed": None, **describe_plan([LATE])}
+    assert result == {"changed": None, "settled": True, **describe_plan([LATE])}
     assert reads == 3
 
 
@@ -491,7 +491,7 @@ async def test_the_last_polls_plan_decides_when_to_stop_but_isnt_compared(
     result, reads, _ = await _wait(
         make_coord(), [EARLY], [[EARLY], [EARLY], [LATE], [LATE]], compared=False
     )
-    assert result == {"changed": None, **describe_plan([LATE])}
+    assert result == {"changed": None, "settled": True, **describe_plan([LATE])}
     assert reads == 4
 
 
@@ -501,7 +501,7 @@ async def test_a_plan_caught_mid_clear_isnt_returned_without_a_comparison(
     result, reads, _ = await _wait(
         make_coord(), [EARLY], [[], [LATE], [LATE]], compared=False
     )
-    assert result == {"changed": None, **describe_plan([LATE])}
+    assert result == {"changed": None, "settled": True, **describe_plan([LATE])}
     assert reads == 3
 
 
@@ -509,7 +509,7 @@ async def test_no_re_plan_in_time_without_a_comparison(make_coord) -> None:
     result, reads, _ = await _wait(
         make_coord(), [EARLY], [[EARLY]] * PLAN_CHECKS, compared=False
     )
-    assert result == {"changed": None, **describe_plan([EARLY])}
+    assert result == {"changed": None, "settled": True, **describe_plan([EARLY])}
     assert reads == PLAN_CHECKS
 
 
@@ -517,7 +517,7 @@ async def test_without_the_plan_before_an_unchanged_plan_is_returned(
     make_coord,
 ) -> None:
     result, reads, _ = await _wait(make_coord(), None, [[EARLY], [EARLY]])
-    assert result == {"changed": None, **describe_plan([EARLY])}
+    assert result == {"changed": None, "settled": True, **describe_plan([EARLY])}
     assert reads == 2
 
 

@@ -28,9 +28,11 @@ from .auth import (
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
+    CONF_BACKFILL_PROGRESS,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
+    CONF_STATISTICS_VERSION,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
@@ -150,6 +152,12 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # after the car; that migration won't run again to restore this
                 if reauth_entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE):
                     data[CONF_NAME_DEVICE_AFTER_VEHICLE] = True
+                # The readings import belongs to the account, which a new key
+                # doesn't change: without these the next import would start a
+                # full two-year re-import, or a part-done one again from the start
+                for key in (CONF_STATISTICS_VERSION, CONF_BACKFILL_PROGRESS):
+                    if key in reauth_entry.data:
+                        data[key] = reauth_entry.data[key]
 
                 return self.async_update_reload_and_abort(reauth_entry, data=data)
 
@@ -186,8 +194,10 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(account_number)
             self._abort_if_unique_id_configured()
             data = {**entry.data, CONF_ACCOUNT_NUMBER: account_number}
-            # The cached device belongs to the old account
+            # The cached device belongs to the old account, and so does how far
+            # a part-done re-import of its readings got
             data.pop(CONF_DEVICE_ID, None)
+            data.pop(CONF_BACKFILL_PROGRESS, None)
             return self.async_update_reload_and_abort(
                 entry,
                 unique_id=account_number,

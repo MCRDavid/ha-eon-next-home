@@ -35,13 +35,17 @@ from custom_components.eon_next_home.const import (
     CONSUMPTION_STALE_CHECK_INTERVAL,
     DOMAIN,
     MEASUREMENT_FILTERS,
+    MEASUREMENTS_MAX_PAGES,
     MEASUREMENTS_PAGE_SIZE,
     QUERY_MEASUREMENTS,
     QUERY_TARIFFS,
     STATISTICS_VERSION,
     TARIFF_SCAN_INTERVAL,
 )
-from custom_components.eon_next_home.coordinator import TokenRefreshError
+from custom_components.eon_next_home.coordinator import (
+    RATE_LIMIT_ERROR,
+    TokenRefreshError,
+)
 from custom_components.eon_next_home.energy import (
     EonNextConsumptionCoordinator,
     EonNextTariffCoordinator,
@@ -494,6 +498,84 @@ async def test_a_retry_imports_only_the_fuel_that_failed(hass, london) -> None:
     assert coord._async_import_fuel.await_args_list == [call("gas", False)]
 
 
+def _refused(message: str = "E.ON Next GraphQL error: No meter") -> UpdateFailed:
+    """E.ON answered, but with an error for this query."""
+    return UpdateFailed(message)
+
+
+def _not_sent() -> UpdateFailed:
+    """The request itself failed, as _async_graphql raises it."""
+    err = UpdateFailed("Cannot connect to E.ON Next: refused")
+    err.__cause__ = aiohttp.ClientConnectionError("refused")
+    return err
+
+
+async def test_one_fuel_refused_still_imports_the_other(hass, london) -> None:
+    # Electricity keeps failing on something of its own: gas mustn't wait on it
+    coord = _two_fuels(hass)
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed, match="No meter"),
+    ):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", False),
+        call("gas", False),
+    ]
+    assert set(coord._last_import) == {"gas"}
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+    assert coord.import_failed
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _not_sent(),
+        _refused(f"E.ON Next GraphQL error: {RATE_LIMIT_ERROR}"),
+        TokenRefreshError("Timed out getting a new E.ON Next token"),
+    ],
+    ids=["no connection", "rate limited", "no token"],
+)
+async def test_a_failure_every_fuel_shares_stops_the_import(
+    hass, london, error
+) -> None:
+    # Asking for gas too would only fail again, and spend more requests on it
+    coord = _two_fuels(hass)
+    coord._async_import_fuel = AsyncMock(side_effect=error)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [call("electricity", False)]
+
+
+async def test_a_full_import_isnt_recorded_done_while_a_fuel_fails(
+    hass, london
+) -> None:
+    coord = _two_fuels(hass, **{CONF_STATISTICS_VERSION: 1})
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord._entry.data[CONF_STATISTICS_VERSION] == 1
+
+
 async def test_a_full_import_fetches_every_fuel(hass, london) -> None:
     coord = _two_fuels(hass)
     readings = {"electricity": TODAY, "gas": TODAY}
@@ -851,6 +933,52 @@ async def test_query_measurements_tolerates_missing_data(
     )
 
 
+async def test_query_measurements_stops_when_a_cursor_comes_round_again(
+    hass: HomeAssistant,
+) -> None:
+    # A cursor E.ON has already given would only fetch the same pages again
+    ev = _ev(
+        side_effect=_pages(
+            _page([_node(T0)], True, "c1"),
+            _page([_node(T0)], True, "c2"),
+            _page([_node(T0)], True, "c1"),
+        )
+    )
+    with pytest.raises(
+        UpdateFailed,
+        match=r"^E\.ON Next's gas readings for 2026-10-01 00:00:00\+00:00 to 2026-10-01 00:00:00\+00:00 kept returning to the same page$",
+    ):
+        await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+    assert ev.async_graphql_query.await_count == 3
+
+
+async def test_query_measurements_gives_up_after_the_most_pages_a_query_needs(
+    hass: HomeAssistant,
+) -> None:
+    pages = [_page([_node(T0)], True, f"c{n}") for n in range(MEASUREMENTS_MAX_PAGES)]
+    ev = _ev(side_effect=_pages(*pages))
+    with pytest.raises(UpdateFailed, match=f"ran past {MEASUREMENTS_MAX_PAGES} pages$"):
+        await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+    assert ev.async_graphql_query.await_count == MEASUREMENTS_MAX_PAGES
+
+
+async def test_query_measurements_follows_the_most_pages_a_query_needs(
+    hass: HomeAssistant,
+) -> None:
+    pages = [
+        _page([_node(T0)], True, f"c{n}") for n in range(MEASUREMENTS_MAX_PAGES - 1)
+    ] + [_page([_node(T0)])]
+    ev = _ev(side_effect=_pages(*pages))
+    readings = await _consumption(hass, ev)._async_query_measurements(
+        "42", "gas", T0, T0, 50
+    )
+    assert len(readings) == MEASUREMENTS_MAX_PAGES
+
+
+def test_a_week_of_half_hours_fits_well_within_the_page_limit() -> None:
+    assert MEASUREMENTS_MAX_PAGES * MEASUREMENTS_PAGE_SIZE >= 20 * 7 * 48
+
+
 # ── _async_query_split_on_timeout ──────────────────────────────────────────────
 
 
@@ -1175,6 +1303,31 @@ async def test_iter_readings_yields_nothing_when_no_property_has_readings(
         async for item in coord._async_iter_readings("gas", T0, T0 + timedelta(days=9))
     ] == []
     coord._async_query_split_on_timeout.assert_not_awaited()
+
+
+async def test_iter_readings_counts_a_half_hour_sent_twice_once(
+    hass: HomeAssistant, sleeps
+) -> None:
+    # Within one window, and again either side of a window boundary
+    coord = _consumption(hass, property_ids=("A", "B"))
+    coord._async_find_first_reading = AsyncMock(return_value=T0)
+    week = timedelta(days=7)
+
+    async def split(property_id, fuel, start, end, limit):
+        boundary = _reading(T0 + week, 2.0, 0.1)
+        if start == T0:
+            return [_reading(T0, 1.0, 0.1), _reading(T0, 1.0, 0.1), boundary]
+        return [boundary, _reading(start + timedelta(hours=1), 3.0, 0.1)]
+
+    coord._async_query_split_on_timeout = split
+    chunks = [
+        item async for item in coord._async_iter_readings("gas", T0, T0 + 2 * week)
+    ]
+    assert [[(r.property_id, r.kwh) for r in rs] for _, rs in chunks] == [
+        # The same half-hour on another property is a different reading
+        [("A", 1.0), ("A", 2.0), ("B", 1.0), ("B", 2.0)],
+        [("A", 3.0), ("B", 3.0)],
+    ]
 
 
 # ── _async_import_fuel, end to end through Home Assistant ──────────────────────
