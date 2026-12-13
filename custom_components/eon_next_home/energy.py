@@ -51,6 +51,7 @@ from .const import (
     ISSUE_TARIFF_ENDING,
     MEASUREMENT_FILTERS,
     MEASUREMENTS_CHUNK_DAYS,
+    MEASUREMENTS_MAX_PAGES,
     MEASUREMENTS_MIN_SPLIT_HOURS,
     MEASUREMENTS_PAGE_SIZE,
     MEASUREMENTS_PROBE_DAYS,
@@ -64,6 +65,7 @@ from .const import (
 from .coordinator import (
     RATE_LIMIT_ERROR,
     EonNextEVCoordinator,
+    GraphQLError,
     RidesOutBlips,
     TokenRefreshError,
 )
@@ -442,10 +444,17 @@ class DayTotal:
         return dt_util.as_utc(dt_util.start_of_local_day(self.day + timedelta(days=1)))
 
     def is_complete_for(self, property_id: str) -> bool:
-        """Whether one property's readings cover the whole day."""
-        periods = self.periods.get(property_id, set())
-        covered = sum((end - start for start, end in periods), timedelta())
-        return covered >= self.end - self.start
+        """Whether one property's readings cover the whole day, with no gap.
+
+        Periods are joined up rather than added, so two that overlap can't make
+        up for a missing half-hour elsewhere in the day.
+        """
+        reached = self.start
+        for start, end in sorted(self.periods.get(property_id, set())):
+            if start > reached:
+                return False
+            reached = max(reached, end)
+        return reached >= self.end
 
 
 def _tally_days(days: dict[date, DayTotal], readings: list[Reading]) -> None:
@@ -495,6 +504,23 @@ def _floor_hour(when: datetime) -> datetime:
 
 def _whole_hours(span: timedelta) -> int:
     return int(span.total_seconds() // 3600)  # pragma: no mutate: same for x > 0
+
+
+class PagingError(UpdateFailed):
+    """E.ON's pages for a readings query never came to an end."""
+
+
+def _only_this_fuel(err: UpdateFailed) -> bool:
+    """Whether a failed fuel import leaves the other fuel worth trying.
+
+    Only when E.ON answered this fuel's query with an error of its own, or its
+    paging went wrong. Anything else (no connection, a timeout, an HTTP error,
+    no token, a CDN pause, rate limiting) would only fail again for the next
+    fuel, and cost more requests doing so.
+    """
+    return isinstance(err, (GraphQLError, PagingError)) and RATE_LIMIT_ERROR not in str(
+        err
+    )
 
 
 def _is_gateway_timeout(err: UpdateFailed) -> bool:
@@ -556,6 +582,10 @@ class EonNextConsumptionCoordinator(
         # When each fuel was last imported since HA started, so a check for
         # one fuel's readings doesn't fetch the other's again
         self._last_import: dict[str, datetime] = {}
+        # How far each fuel's readings went at its last successful import. A
+        # failed run doesn't update self.data, so this keeps a fuel imported
+        # alongside one that failed from being fetched again at the retry
+        self._imported_to: dict[str, datetime | None] = {}
 
     def meter_device_info(self, fuel: str) -> DeviceInfo:
         """Readings belong to the fuel's meter device, like its tariff."""
@@ -571,7 +601,7 @@ class EonNextConsumptionCoordinator(
         async with self._import_lock:
             # Imports from an older version may have gaps, so start them again
             full = self._entry.data.get(CONF_STATISTICS_VERSION, 1) < STATISTICS_VERSION
-            previous = self.data or {}
+            previous = {**(self.data or {}), **self._imported_to}
             now = dt_util.utcnow()
             # Only the fuels whose readings are due; all of them on the first
             # import, a full one, or a refresh asked for when none is due
@@ -583,17 +613,31 @@ class EonNextConsumptionCoordinator(
                 <= now + timedelta(minutes=CONSUMPTION_DUE_TOLERANCE)
             ] or self.fuels
             latest = {fuel: previous.get(fuel) for fuel in self.fuels}
-            try:
-                for fuel in due:
+            failed: UpdateFailed | None = None
+            for fuel in due:
+                try:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
                     self._last_import[fuel] = dt_util.utcnow()
-            except UpdateFailed as err:
+                    self._imported_to[fuel] = latest[fuel]
+                except UpdateFailed as err:
+                    if not _only_this_fuel(err):
+                        # What stops the run decides how it's retried (a rate
+                        # limit is ridden out), whatever failed before it
+                        failed = err
+                        break
+                    failed = failed or err
+                    _LOGGER.debug(
+                        "E.ON Next refused the %s readings; importing the rest: %s",
+                        fuel,
+                        err,
+                    )
+            if failed is not None:
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
                 self.import_failed = True
                 kept = self._ride_out(
-                    err,
+                    failed,
                     (RATE_LIMIT_ERROR,),
                     timedelta(minutes=CONSUMPTION_RIDE_OUT_INTERVAL),
                 )
@@ -913,7 +957,7 @@ class EonNextConsumptionCoordinator(
         below that the error is raised and the import tries again later.
         """
         try:
-            return await self._async_query_measurements(
+            readings = await self._async_query_measurements(
                 property_id, fuel, start, end, limit
             )
         except UpdateFailed as err:
@@ -937,6 +981,21 @@ class EonNextConsumptionCoordinator(
             return first_half + await self._async_query_split_on_timeout(
                 property_id, fuel, middle, end, limit
             )
+        # Only the half-hours that start in this range: one E.ON also sends from
+        # either side of it belongs to the neighbouring range, so it would
+        # otherwise be counted twice where two ranges meet (window, day or split
+        # boundaries). Readings carry no meter, so this is how a repeat is told
+        # apart from a second meter's reading for the same half-hour
+        kept = [r for r in readings if start <= r.start < end]
+        if len(kept) < len(readings):
+            _LOGGER.debug(
+                "Left out %d %s readings from outside %s to %s",
+                len(readings) - len(kept),
+                fuel,
+                start,
+                end,
+            )
+        return kept
 
     async def _async_query_measurements(
         self, property_id: str, fuel: str, start: datetime, end: datetime, limit: int
@@ -944,7 +1003,8 @@ class EonNextConsumptionCoordinator(
         """Return up to `limit` readings per page, following pages until done."""
         readings: list[Reading] = []
         after: str | None = None
-        while True:
+        cursors: set[str] = set()
+        for _ in range(MEASUREMENTS_MAX_PAGES):
             data = await self._ev.async_graphql_query(
                 QUERY_MEASUREMENTS,
                 {
@@ -964,3 +1024,14 @@ class EonNextConsumptionCoordinator(
             if limit == 1 or not page.get("hasNextPage") or not page.get("endCursor"):
                 return readings
             after = page["endCursor"]
+            # A cursor seen before would only fetch the same pages round again
+            if after in cursors:
+                raise PagingError(
+                    f"E.ON Next's {fuel} readings for {start} to {end} kept "
+                    f"returning to the same page"
+                )
+            cursors.add(after)
+        raise PagingError(
+            f"E.ON Next's {fuel} readings for {start} to {end} ran past "
+            f"{MEASUREMENTS_MAX_PAGES} pages"
+        )

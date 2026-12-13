@@ -35,13 +35,18 @@ from custom_components.eon_next_home.const import (
     CONSUMPTION_STALE_CHECK_INTERVAL,
     DOMAIN,
     MEASUREMENT_FILTERS,
+    MEASUREMENTS_MAX_PAGES,
     MEASUREMENTS_PAGE_SIZE,
     QUERY_MEASUREMENTS,
     QUERY_TARIFFS,
     STATISTICS_VERSION,
     TARIFF_SCAN_INTERVAL,
 )
-from custom_components.eon_next_home.coordinator import TokenRefreshError
+from custom_components.eon_next_home.coordinator import (
+    RATE_LIMIT_ERROR,
+    GraphQLError,
+    TokenRefreshError,
+)
 from custom_components.eon_next_home.energy import (
     EonNextConsumptionCoordinator,
     EonNextTariffCoordinator,
@@ -494,6 +499,163 @@ async def test_a_retry_imports_only_the_fuel_that_failed(hass, london) -> None:
     assert coord._async_import_fuel.await_args_list == [call("gas", False)]
 
 
+def _refused(message: str = "GraphQL errors: No meter") -> GraphQLError:
+    """E.ON answered, but with an error for this query."""
+    return GraphQLError(message)
+
+
+def _not_sent() -> UpdateFailed:
+    """The request itself failed, as _async_graphql raises it."""
+    err = UpdateFailed("Cannot connect to E.ON Next: refused")
+    err.__cause__ = aiohttp.ClientConnectionError("refused")
+    return err
+
+
+async def test_one_fuel_refused_still_imports_the_other(hass, london) -> None:
+    # Electricity keeps failing on something of its own: gas mustn't wait on it
+    coord = _two_fuels(hass)
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed, match="No meter"),
+    ):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", False),
+        call("gas", False),
+    ]
+    assert set(coord._last_import) == {"gas"}
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+    assert coord.import_failed
+
+
+async def test_the_retry_after_one_fuel_fails_leaves_the_imported_one_alone(
+    hass, london
+) -> None:
+    # The failed run doesn't update coord.data, but gas got its readings: the
+    # retry an hour on mustn't fetch them again
+    coord = _two_fuels(hass)
+    coord.data = {"electricity": TODAY - timedelta(days=1), "gas": None}
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+
+    coord._async_import_fuel = AsyncMock(return_value=TODAY)
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=14)):
+        assert await coord._async_update_data() == {"electricity": TODAY, "gas": TODAY}
+    assert coord._async_import_fuel.await_args_list == [call("electricity", False)]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _not_sent(),
+        _refused(f"GraphQL errors: {RATE_LIMIT_ERROR}"),
+        TokenRefreshError("Timed out getting a new E.ON Next token"),
+        # Nothing marking it as E.ON's answer: treated as shared, cause or not
+        UpdateFailed("E.ON Next API error 504: Gateway Timeout"),
+        UpdateFailed(
+            "E.ON Next's CDN is blocking requests; not trying again for 60 min"
+        ),
+    ],
+    ids=["no connection", "rate limited", "no token", "unmarked", "cdn pause"],
+)
+async def test_a_failure_every_fuel_shares_stops_the_import(
+    hass, london, error
+) -> None:
+    # Asking for gas too would only fail again, and spend more requests on it
+    coord = _two_fuels(hass)
+    coord._async_import_fuel = AsyncMock(side_effect=error)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [call("electricity", False)]
+
+
+async def test_paging_gone_wrong_for_one_fuel_still_imports_the_other(
+    hass, london
+) -> None:
+    coord = _two_fuels(hass)
+
+    async def electricity_loops(fuel, full):
+        if fuel == "electricity":
+            raise energy.PagingError("kept returning to the same page")
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_loops)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed, match="same page"),
+    ):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", False),
+        call("gas", False),
+    ]
+
+
+async def test_a_rate_limit_after_a_refused_fuel_is_ridden_out(hass, london) -> None:
+    # Electricity refused, then gas rate limited: the rate limit is what stopped
+    # the run, so it's ridden out like any other rate limit, not raised
+    coord = _two_fuels(hass)
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
+        coord.data = {"electricity": TODAY, "gas": TODAY}
+        coord._note_good_poll()
+    errors = {
+        "electricity": _refused(),
+        "gas": _refused(f"GraphQL errors: {RATE_LIMIT_ERROR}"),
+    }
+
+    async def fail(fuel, full):
+        raise errors[fuel]
+
+    coord._async_import_fuel = AsyncMock(side_effect=fail)
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13, minutes=5)):
+        # A refresh asked for outside the schedule imports every fuel
+        assert await coord._async_update_data() == {
+            "electricity": TODAY,
+            "gas": TODAY,
+        }
+    assert coord.import_failed
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+
+
+async def test_a_full_import_isnt_recorded_done_while_a_fuel_fails(
+    hass, london
+) -> None:
+    coord = _two_fuels(hass, **{CONF_STATISTICS_VERSION: 1})
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord._entry.data[CONF_STATISTICS_VERSION] == 1
+
+
 async def test_a_full_import_fetches_every_fuel(hass, london) -> None:
     coord = _two_fuels(hass)
     readings = {"electricity": TODAY, "gas": TODAY}
@@ -851,11 +1013,109 @@ async def test_query_measurements_tolerates_missing_data(
     )
 
 
+async def test_query_measurements_stops_when_a_cursor_comes_round_again(
+    hass: HomeAssistant,
+) -> None:
+    # A cursor E.ON has already given would only fetch the same pages again
+    ev = _ev(
+        side_effect=_pages(
+            _page([_node(T0)], True, "c1"),
+            _page([_node(T0)], True, "c2"),
+            _page([_node(T0)], True, "c1"),
+        )
+    )
+    with pytest.raises(
+        UpdateFailed,
+        match=r"^E\.ON Next's gas readings for 2026-10-01 00:00:00\+00:00 to 2026-10-01 00:00:00\+00:00 kept returning to the same page$",
+    ):
+        await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+    assert ev.async_graphql_query.await_count == 3
+
+
+async def test_query_measurements_gives_up_after_the_most_pages_a_query_needs(
+    hass: HomeAssistant,
+) -> None:
+    pages = [_page([_node(T0)], True, f"c{n}") for n in range(MEASUREMENTS_MAX_PAGES)]
+    ev = _ev(side_effect=_pages(*pages))
+    with pytest.raises(UpdateFailed, match=f"ran past {MEASUREMENTS_MAX_PAGES} pages$"):
+        await _consumption(hass, ev)._async_query_measurements("42", "gas", T0, T0, 50)
+    assert ev.async_graphql_query.await_count == MEASUREMENTS_MAX_PAGES
+
+
+async def test_query_measurements_follows_the_most_pages_a_query_needs(
+    hass: HomeAssistant,
+) -> None:
+    pages = [
+        _page([_node(T0)], True, f"c{n}") for n in range(MEASUREMENTS_MAX_PAGES - 1)
+    ] + [_page([_node(T0)])]
+    ev = _ev(side_effect=_pages(*pages))
+    readings = await _consumption(hass, ev)._async_query_measurements(
+        "42", "gas", T0, T0, 50
+    )
+    assert len(readings) == MEASUREMENTS_MAX_PAGES
+
+
+def test_a_week_of_half_hours_fits_well_within_the_page_limit() -> None:
+    assert MEASUREMENTS_MAX_PAGES * MEASUREMENTS_PAGE_SIZE >= 20 * 7 * 48
+
+
 # ── _async_query_split_on_timeout ──────────────────────────────────────────────
 
 
 def _hours(n: float) -> timedelta:
     return timedelta(hours=n)
+
+
+async def test_only_readings_starting_in_the_range_asked_for_are_kept(
+    hass: HomeAssistant,
+) -> None:
+    # E.ON also sends the half-hours either side: each belongs to the
+    # neighbouring range, where it's counted
+    coord = _consumption(hass)
+    end = T0 + _hours(1)
+    coord._async_query_measurements = AsyncMock(
+        return_value=[
+            _reading(T0 - _hours(0.5)),
+            _reading(T0),
+            _reading(T0 + _hours(0.5)),
+            _reading(end),
+        ]
+    )
+    readings = await coord._async_query_split_on_timeout("42", "gas", T0, end, 50)
+    assert [r.start for r in readings] == [T0, T0 + _hours(0.5)]
+
+
+async def test_two_meters_with_the_same_reading_are_both_kept(
+    hass: HomeAssistant,
+) -> None:
+    # Readings carry no meter: two identical ones for one half-hour can be two
+    # meters (both idle, say), so neither is dropped
+    coord = _consumption(hass)
+    coord._async_query_measurements = AsyncMock(
+        return_value=[_reading(T0, 0.0, 0.0), _reading(T0, 0.0, 0.0)]
+    )
+    readings = await coord._async_query_split_on_timeout(
+        "42", "gas", T0, T0 + _hours(1), 50
+    )
+    assert len(readings) == 2
+
+
+async def test_a_reading_sent_with_both_halves_of_a_split_is_counted_once(
+    hass: HomeAssistant, sleeps
+) -> None:
+    coord = _consumption(hass)
+    end = T0 + _hours(12)
+    middle = T0 + _hours(6)
+
+    async def fake_query(property_id, fuel, start, query_end, limit):
+        if query_end - start > _hours(6):
+            raise _timeout()
+        # Each half also sends the half-hour that starts where it ends
+        return [_reading(start), _reading(query_end)]
+
+    coord._async_query_measurements = fake_query
+    readings = await coord._async_query_split_on_timeout("42", "gas", T0, end, 50)
+    assert [r.start for r in readings] == [T0, middle]
 
 
 async def test_a_timed_out_query_is_halved_until_it_fits(

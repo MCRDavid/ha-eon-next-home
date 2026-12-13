@@ -173,6 +173,9 @@ CONSUMPTION_OVERLAP_DAYS = 3
 CONSUMPTION_BACKFILL_DAYS = 730
 # Kraken rejects pages over its limit with KT-CT-1202; 1000 is accepted.
 MEASUREMENTS_PAGE_SIZE = 1000
+# A week of half-hours fits in one page, so this many means E.ON's paging has
+# gone wrong (a cursor that never ends): the import stops and tries again later.
+MEASUREMENTS_MAX_PAGES = 20
 # Long ranges that span a tariff change can come back without cost data, so
 # readings are fetched a week at a time, and a week that still lacks costs is
 # fetched again a day at a time.
