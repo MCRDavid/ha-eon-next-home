@@ -81,7 +81,7 @@ CURRENCY = "GBP"
 
 @dataclass
 class EonNextData:
-    """Everything a config entry owns, stored in hass.data."""
+    """Everything a config entry owns, stored in entry.runtime_data."""
 
     ev: EonNextEVCoordinator
     tariffs: EonNextTariffCoordinator
@@ -92,6 +92,9 @@ class EonNextData:
     meter_info: EonNextMeterInfoCoordinator | None = None
     # Balance and payments (account.py)
     account: EonNextAccountCoordinator | None = None
+
+
+type EonNextConfigEntry = ConfigEntry[EonNextData]
 
 
 def meter_identifier(account_number: str, fuel: str) -> tuple[str, str]:

@@ -370,7 +370,7 @@ async def test_a_cost_that_arrives_late_is_repaired_by_the_overlap(
         first_day + timedelta(days=26), 48, 0.25, 24.355
     )
     freezer.move_to("2026-11-04T21:00:00+00:00")
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -426,7 +426,7 @@ async def test_statistics_backfill_and_overlap(
     corrected = fake.readings["electricity"][48 * 25]  # inside the 3-day overlap
     corrected["value"] = f"{0.75:.18f}"
     freezer.move_to("2026-11-04T21:00:00+00:00")
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -464,14 +464,14 @@ async def test_full_reimport_after_upgrade(
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
     assert entry.data["statistics_version"] == 2
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
 
     # Pretend this entry was imported by 1.3.0, with a stale cost
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "statistics_version": 1}
     )
     await hass.async_block_till_done()
-    assert hass.data[DOMAIN][entry.entry_id] is data  # a data change doesn't reload
+    assert entry.runtime_data is data  # a data change doesn't reload
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -504,7 +504,7 @@ async def test_failed_reimport_resumes(
     fake.readings["electricity"] = _half_hours(first_day, 48 * 26, 0.25, 24.355)
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
-    data = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, "statistics_version": 1}
     )
@@ -605,7 +605,7 @@ async def test_readings_stale_sensor(
         )
 
         # E.ON goes quiet and the next import fails: still available, still judged on the last reading
-        data = hass.data[DOMAIN][entry.entry_id]
+        data = entry.runtime_data
         with patch.object(
             type(data.consumption),
             "_async_import_fuel",
