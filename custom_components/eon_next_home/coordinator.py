@@ -423,7 +423,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 # nothing was sent, and that change makes E.ON plan again anyway
                 raise HomeAssistantError(
                     f"E.ON Next's target charge changed from {target}% to "
-                    f"{err.found}% just before re-planning, so nothing was sent"
+                    f"{err.found} just before re-planning, so nothing was sent"
                 ) from err
             except VehicleSwitchedError as err:
                 # The nudge was sent, then E.ON reported another car
@@ -445,7 +445,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 # Someone set a target of their own after the nudge: keep it
                 # rather than putting the old one back over it
                 raise HomeAssistantError(
-                    f"E.ON Next's target charge was changed to {err.found}% while "
+                    f"E.ON Next's target charge was changed to {err.found} while "
                     f"re-planning, so it was kept rather than put back to {target}%"
                 ) from err
             except ServiceValidationError as err:
@@ -1152,9 +1152,9 @@ class TargetChangedError(HomeAssistantError):
     """The target charge wasn't what a replan step expected, so nothing was sent."""
 
     def __init__(self, found: int | None) -> None:
-        """Record the target E.ON holds now."""
-        super().__init__(f"E.ON Next's target charge is now {found}%")
-        self.found = found
+        """Record the target E.ON holds now (None if it holds none)."""
+        self.found = "none" if found is None else f"{found}%"
+        super().__init__(f"E.ON Next's target charge is now {self.found}")
 
 
 def _checked_vehicle(

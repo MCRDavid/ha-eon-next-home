@@ -1212,6 +1212,29 @@ async def test_replan_sends_nothing_if_the_target_changes_before_the_nudge(
     mutate.assert_not_awaited()
 
 
+async def test_replan_says_when_eon_holds_no_target_after_the_nudge(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    query = AsyncMock(
+        side_effect=[
+            _held(_week()),
+            _held(_week()),
+            _held(_week("04:00:00", 95.0)),
+            _held([{"dayOfWeek": "MONDAY", "time": "04:00:00", "max": None}]),
+        ]
+    )
+    with (
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        patch.object(coord, "async_graphql_query", query),
+        patch.object(coord, "async_request_refresh", AsyncMock()),
+    ):
+        with pytest.raises(
+            HomeAssistantError,
+            match=r"^E\.ON Next's target charge was changed to none while re-planning, so it was kept rather than put back to 100%$",
+        ):
+            await coord.async_replan()
+    assert _sent(mutate) == [("04:00", 95)]
+
+
 # ── Entities ───────────────────────────────────────────────────────────────────
 
 

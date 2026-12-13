@@ -576,6 +576,10 @@ class EonNextConsumptionCoordinator(
         # When each fuel was last imported since HA started, so a check for
         # one fuel's readings doesn't fetch the other's again
         self._last_import: dict[str, datetime] = {}
+        # How far each fuel's readings went at its last successful import. A
+        # failed run doesn't update self.data, so this keeps a fuel imported
+        # alongside one that failed from being fetched again at the retry
+        self._imported_to: dict[str, datetime | None] = {}
 
     def meter_device_info(self, fuel: str) -> DeviceInfo:
         """Readings belong to the fuel's meter device, like its tariff."""
@@ -591,7 +595,7 @@ class EonNextConsumptionCoordinator(
         async with self._import_lock:
             # Imports from an older version may have gaps, so start them again
             full = self._entry.data.get(CONF_STATISTICS_VERSION, 1) < STATISTICS_VERSION
-            previous = self.data or {}
+            previous = {**(self.data or {}), **self._imported_to}
             now = dt_util.utcnow()
             # Only the fuels whose readings are due; all of them on the first
             # import, a full one, or a refresh asked for when none is due
@@ -608,6 +612,7 @@ class EonNextConsumptionCoordinator(
                 try:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
                     self._last_import[fuel] = dt_util.utcnow()
+                    self._imported_to[fuel] = latest[fuel]
                 except UpdateFailed as err:
                     failed = failed or err
                     if not _only_this_fuel(err):
@@ -618,13 +623,12 @@ class EonNextConsumptionCoordinator(
                         err,
                     )
             if failed is not None:
-                err = failed
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
                 self.import_failed = True
                 kept = self._ride_out(
-                    err,
+                    failed,
                     (RATE_LIMIT_ERROR,),
                     timedelta(minutes=CONSUMPTION_RIDE_OUT_INTERVAL),
                 )
@@ -856,14 +860,19 @@ class EonNextConsumptionCoordinator(
         if not firsts:
             return
 
-        # A half-hour E.ON sends twice (in one response, or either side of a
+        # A reading E.ON sends twice (in one response, or either side of a
         # window or split boundary) is only counted once, in the day totals
-        # and the statistics alike
-        seen: set[tuple[str, datetime, datetime]] = set()
+        # and the statistics alike. Only an exact copy counts as one: readings
+        # carry no meter, so a property with two meters sends two different
+        # readings for each half-hour, and both are real. Only this window's
+        # and the last one's are remembered, which is as far as a repeat reaches
+        seen: set[tuple[str, Reading]] = set()
+        seen_before: set[tuple[str, Reading]] = set()
         # Whole hours, so no hour is split between two windows
         chunk_start = _floor_hour(max(start, min(firsts.values())))
         while chunk_start < end:
             chunk_end = min(chunk_start + timedelta(days=MEASUREMENTS_CHUNK_DAYS), end)
+            seen_before, seen = seen, set()
             readings: list[Reading] = []
             for property_id, first in firsts.items():
                 if first >= chunk_end:
@@ -876,8 +885,8 @@ class EonNextConsumptionCoordinator(
                         property_id, fuel, chunk_start, chunk_end
                     )
                 for reading in chunk:
-                    key = (property_id, reading.start, reading.end)
-                    if key in seen:
+                    key = (property_id, reading)
+                    if key in seen or key in seen_before:
                         _LOGGER.debug(
                             "E.ON Next sent the %s half-hour from %s twice; "
                             "counting it once",

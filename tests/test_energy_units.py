@@ -534,6 +534,32 @@ async def test_one_fuel_refused_still_imports_the_other(hass, london) -> None:
     assert coord.import_failed
 
 
+async def test_the_retry_after_one_fuel_fails_leaves_the_imported_one_alone(
+    hass, london
+) -> None:
+    # The failed run doesn't update coord.data, but gas got its readings: the
+    # retry an hour on mustn't fetch them again
+    coord = _two_fuels(hass)
+    coord.data = {"electricity": TODAY - timedelta(days=1), "gas": None}
+
+    async def electricity_refused(fuel, full):
+        if fuel == "electricity":
+            raise _refused()
+        return TODAY
+
+    coord._async_import_fuel = AsyncMock(side_effect=electricity_refused)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+
+    coord._async_import_fuel = AsyncMock(return_value=TODAY)
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=14)):
+        assert await coord._async_update_data() == {"electricity": TODAY, "gas": TODAY}
+    assert coord._async_import_fuel.await_args_list == [call("electricity", False)]
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -1305,7 +1331,7 @@ async def test_iter_readings_yields_nothing_when_no_property_has_readings(
     coord._async_query_split_on_timeout.assert_not_awaited()
 
 
-async def test_iter_readings_counts_a_half_hour_sent_twice_once(
+async def test_iter_readings_counts_a_reading_sent_twice_once(
     hass: HomeAssistant, sleeps
 ) -> None:
     # Within one window, and again either side of a window boundary
@@ -1317,7 +1343,12 @@ async def test_iter_readings_counts_a_half_hour_sent_twice_once(
         boundary = _reading(T0 + week, 2.0, 0.1)
         if start == T0:
             return [_reading(T0, 1.0, 0.1), _reading(T0, 1.0, 0.1), boundary]
-        return [boundary, _reading(start + timedelta(hours=1), 3.0, 0.1)]
+        # A second meter's reading for the same half-hour is a different reading
+        return [
+            boundary,
+            _reading(T0 + week, 0.5, 0.05),
+            _reading(start + timedelta(hours=1), 3.0, 0.1),
+        ]
 
     coord._async_query_split_on_timeout = split
     chunks = [
@@ -1326,7 +1357,7 @@ async def test_iter_readings_counts_a_half_hour_sent_twice_once(
     assert [[(r.property_id, r.kwh) for r in rs] for _, rs in chunks] == [
         # The same half-hour on another property is a different reading
         [("A", 1.0), ("A", 2.0), ("B", 1.0), ("B", 2.0)],
-        [("A", 3.0), ("B", 3.0)],
+        [("A", 0.5), ("A", 3.0), ("B", 0.5), ("B", 3.0)],
     ]
 
 
