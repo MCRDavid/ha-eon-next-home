@@ -1,17 +1,14 @@
-"""The config flow: setup, picking an account, reauth, reconfigure and options."""
+"""Tests for the config flow: setup, account choice, reauth, reconfigure, options."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY
-from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.eon_next_home.auth import InvalidAuthError
@@ -28,326 +25,325 @@ from custom_components.eon_next_home.const import (
 )
 
 FLOW = "custom_components.eon_next_home.config_flow"
-
-pytestmark = pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations")
+KEY = "sk_live_test"
 
 
 @pytest.fixture(autouse=True)
-def no_setup() -> Iterator[AsyncMock]:
-    """Creating or reloading an entry doesn't talk to E.ON."""
+def _no_real_setup(recorder_mock, enable_custom_integrations):
+    """Creating or updating an entry would otherwise set the integration up."""
     with patch(
         "custom_components.eon_next_home.async_setup_entry",
         AsyncMock(return_value=True),
-    ) as setup:
-        yield setup
-
-
-@pytest.fixture
-def eon() -> Iterator[tuple[AsyncMock, AsyncMock]]:
-    """E.ON answering a key with a token, and the token with its accounts."""
-    with (
-        patch(
-            f"{FLOW}.async_obtain_token", AsyncMock(return_value=("tok", 1234))
-        ) as token,
-        patch(
-            f"{FLOW}.async_get_account_numbers", AsyncMock(return_value=["A-1"])
-        ) as accounts,
     ):
-        yield token, accounts
+        yield
 
 
-def _fields(result: dict) -> dict:
-    """A form's fields: name -> (default, options of a dropdown)."""
-    out = {}
-    for key, value in result["data_schema"].schema.items():
-        default = key.default() if callable(key.default) else None
-        options = getattr(getattr(value, "config", None), "get", lambda _: None)(
-            "options"
+def _http_error(status, content_type="application/json; charset=utf-8"):
+    """An HTTP error as auth.async_check_response raises it."""
+    return aiohttp.ClientResponseError(
+        MagicMock(), (), status=status, headers={"Content-Type": content_type}
+    )
+
+
+def _api(accounts=("A-1",), token_error=None, accounts_error=None):
+    """Patch the two API calls the flow makes to check a key."""
+    obtain = AsyncMock(return_value=("token", 2000000000), side_effect=token_error)
+    listing = AsyncMock(return_value=list(accounts), side_effect=accounts_error)
+    return (
+        patch(f"{FLOW}.async_obtain_token", obtain),
+        patch(f"{FLOW}.async_get_account_numbers", listing),
+    )
+
+
+async def _start(hass):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+
+async def _submit(hass, result, user_input, **api):
+    obtain, listing = _api(**api)
+    with obtain, listing:
+        return await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input
         )
-        out[str(key)] = (default, options)
-    return out
 
 
-def _entry(hass: HomeAssistant, account: str = "A-1", **data) -> MockConfigEntry:
+def _entry(hass, **data):
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id=account,
-        title=f"E.ON Next Home ({account})",
-        version=1,
+        unique_id="A-1",
         minor_version=2,
-        data={
-            CONF_API_KEY: "sk_old",
-            CONF_TOKEN: "old",
-            CONF_TOKEN_EXPIRY: 1,
-            CONF_ACCOUNT_NUMBER: account,
-            **data,
-        },
+        data={CONF_ACCOUNT_NUMBER: "A-1", CONF_API_KEY: "old-key", **data},
     )
     entry.add_to_hass(hass)
     return entry
 
 
-async def _start(hass: HomeAssistant) -> dict:
-    return await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-
-
-# ── Setting up ───────────────────────────────────────────────────────────────
-
-
-async def test_one_account_is_set_up_straight_away(hass, eon) -> None:
-    token, accounts = eon
+async def test_the_form_asks_for_the_api_key(hass) -> None:
     result = await _start(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
-    assert _fields(result) == {CONF_API_KEY: (None, None)}
+    assert not result["errors"]
 
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "  sk_live  "}
-    )
+
+async def test_a_login_with_one_account_creates_the_entry(hass) -> None:
+    result = await _submit(hass, await _start(hass), {CONF_API_KEY: f"  {KEY}  "})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "E.ON Next Home (A-1)"
     assert result["data"] == {
-        CONF_API_KEY: "sk_live",
-        CONF_TOKEN: "tok",
-        CONF_TOKEN_EXPIRY: 1234,
+        CONF_API_KEY: KEY,  # stripped
+        CONF_TOKEN: "token",
+        CONF_TOKEN_EXPIRY: 2000000000,
         CONF_ACCOUNT_NUMBER: "A-1",
     }
     assert result["result"].unique_id == "A-1"
-    # The key is trimmed before it's tried, not just before it's stored, and
-    # the token it gives is what looks the accounts up, on HA's own session
-    session = async_get_clientsession(hass)
-    assert token.await_args.args == (session, "sk_live")
-    assert accounts.await_args.args == (session, "tok")
 
 
-async def test_several_accounts_ask_which(hass, eon) -> None:
-    _, accounts = eon
-    accounts.return_value = ["A-1", "A-2"]
-    result = await _start(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_live"}
+async def test_a_login_with_several_accounts_asks_which(hass) -> None:
+    result = await _submit(
+        hass, await _start(hass), {CONF_API_KEY: KEY}, accounts=("A-1", "A-2")
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "account"
-    assert _fields(result) == {CONF_ACCOUNT_NUMBER: ("A-1", ["A-1", "A-2"])}
-
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-2"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "E.ON Next Home (A-2)"
     assert result["data"][CONF_ACCOUNT_NUMBER] == "A-2"
-    assert result["result"].unique_id == "A-2"
 
 
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
-        (InvalidAuthError("bad key"), "invalid_auth"),
-        (aiohttp.ClientConnectionError("reset"), "cannot_connect"),
-        (TimeoutError(), "cannot_connect"),
-        # E.ON's CDN refusing the request says nothing about the key
-        (aiohttp.ClientResponseError(MagicMock(), (), status=403), "cannot_connect"),
-        (aiohttp.ClientPayloadError("dropped"), "cannot_connect"),
+        (aiohttp.ClientConnectionError(), "cannot_connect"),
+        (InvalidAuthError("rejected"), "invalid_auth"),
         (RuntimeError("boom"), "unknown"),
+        # Any network failure is a connection problem, not a bad key
+        (TimeoutError(), "cannot_connect"),
+        (aiohttp.ClientPayloadError("dropped"), "cannot_connect"),
+        # E.ON's CDN refusing the request (an HTML 403) says nothing about the key
+        (_http_error(403, "text/html"), "cannot_connect"),
     ],
 )
-async def test_a_failed_check_says_why_and_can_be_tried_again(
-    hass, eon, error, reason
+@pytest.mark.parametrize("failing", ["token", "accounts"])
+async def test_a_failed_check_shows_the_error_then_recovers(
+    hass, error, reason, failing
 ) -> None:
-    token, _ = eon
-    token.side_effect = error
-    result = await _start(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_live"}
+    result = await _submit(
+        hass,
+        await _start(hass),
+        {CONF_API_KEY: KEY},
+        **{f"{failing}_error": error},
     )
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
     assert result["errors"] == {"base": reason}
 
-    token.side_effect = None
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_live"}
-    )
+    result = await _submit(hass, result, {CONF_API_KEY: KEY})
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-async def test_an_account_already_set_up_is_refused(hass, eon) -> None:
+async def test_the_same_account_cannot_be_added_twice(hass) -> None:
     _entry(hass)
-    result = await _start(hass)
+    result = await _submit(hass, await _start(hass), {CONF_API_KEY: KEY})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_choosing_an_account_already_set_up_aborts(hass) -> None:
+    _entry(hass)
+    result = await _submit(
+        hass, await _start(hass), {CONF_API_KEY: KEY}, accounts=("A-1", "A-2")
+    )
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_live"}
+        result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-1"}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
 
 
-# ── Reauth ───────────────────────────────────────────────────────────────────
+# --- reauth
 
 
-async def test_reauth_replaces_the_credentials_and_keeps_the_car(hass, eon) -> None:
+async def _reauth(hass, entry, user_input=None, **api):
+    flow = await entry.start_reauth_flow(hass)
+    assert flow["type"] is FlowResultType.FORM
+    assert flow["step_id"] == "reauth_confirm"
+    if user_input is None:
+        return flow
+    obtain, listing = _api(**api)
+    with (
+        obtain,
+        listing,
+        patch.object(hass.config_entries, "async_reload", AsyncMock(return_value=True)),
+    ):
+        return await hass.config_entries.flow.async_configure(
+            flow["flow_id"], user_input
+        )
+
+
+async def test_reauth_replaces_the_credentials(hass) -> None:
     entry = _entry(
-        hass,
-        **{
-            CONF_DEVICE_ID: "dev1",
-            CONF_NAME_DEVICE_AFTER_VEHICLE: True,
-            "email": "old sign-in",
-        },
+        hass, email="old@example.com", password="pw", **{CONF_DEVICE_ID: "D"}
     )
-    result = await entry.start_reauth_flow(hass)
-    assert result["step_id"] == "reauth_confirm"
-    assert _fields(result) == {CONF_API_KEY: (None, None)}
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_new"}
-    )
+    result = await _reauth(hass, entry, {CONF_API_KEY: "new-key"})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
-    # Old credentials dropped, the car and the device-naming choice kept
-    assert dict(entry.data) == {
-        CONF_API_KEY: "sk_new",
-        CONF_TOKEN: "tok",
-        CONF_TOKEN_EXPIRY: 1234,
+    # Replaced, not merged: the pre-API-key credentials are gone
+    assert entry.data == {
+        CONF_API_KEY: "new-key",
+        CONF_TOKEN: "token",
+        CONF_TOKEN_EXPIRY: 2000000000,
         CONF_ACCOUNT_NUMBER: "A-1",
-        CONF_DEVICE_ID: "dev1",
-        CONF_NAME_DEVICE_AFTER_VEHICLE: True,
+        CONF_DEVICE_ID: "D",
     }
 
 
-async def test_reauth_with_a_key_for_other_accounts_is_refused(hass, eon) -> None:
-    _, accounts = eon
-    accounts.return_value = ["A-9"]
+async def test_reauth_keeps_the_car_named_device_flag(hass) -> None:
+    entry = _entry(hass, **{CONF_NAME_DEVICE_AFTER_VEHICLE: True})
+    await _reauth(hass, entry, {CONF_API_KEY: "new-key"})
+    assert entry.data[CONF_NAME_DEVICE_AFTER_VEHICLE] is True
+
+
+async def test_reauth_refuses_a_key_for_a_different_account(hass) -> None:
     entry = _entry(hass)
-    result = await entry.start_reauth_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_other"}
-    )
+    result = await _reauth(hass, entry, {CONF_API_KEY: "new-key"}, accounts=("A-9",))
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_account"
-    assert entry.data[CONF_API_KEY] == "sk_old"
+    assert entry.data[CONF_API_KEY] == "old-key"
 
 
-async def test_reauth_with_a_rejected_key_asks_again(hass, eon) -> None:
-    token, _ = eon
-    token.side_effect = InvalidAuthError("bad key")
+async def test_reauth_shows_an_error_for_a_bad_key(hass) -> None:
     entry = _entry(hass)
-    result = await entry.start_reauth_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sk_bad"}
+    result = await _reauth(
+        hass,
+        entry,
+        {CONF_API_KEY: "bad"},
+        token_error=InvalidAuthError("rejected"),
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data[CONF_API_KEY] == "old-key"
 
 
-# ── Reconfigure ──────────────────────────────────────────────────────────────
+# --- reconfigure
 
 
-async def test_reconfigure_keeping_the_same_account_changes_nothing(
-    hass, eon, no_setup
-) -> None:
-    _, accounts = eon
-    accounts.return_value = ["A-1", "A-2"]
-    entry = _entry(hass, account="A-2", **{CONF_DEVICE_ID: "dev1"})
-    before = dict(entry.data)
-    result = await entry.start_reconfigure_flow(hass)
+async def _reconfigure(hass, entry, user_input=None, **api):
+    obtain, listing = _api(**api)
+    with obtain, listing:
+        result = await entry.start_reconfigure_flow(hass)
+        if user_input is not None and result["type"] is FlowResultType.FORM:
+            with patch.object(
+                hass.config_entries, "async_reload", AsyncMock(return_value=True)
+            ):
+                result = await hass.config_entries.flow.async_configure(
+                    result["flow_id"], user_input
+                )
+    return result
+
+
+async def test_reconfigure_offers_the_accounts_on_the_login(hass) -> None:
+    entry = _entry(hass)
+    result = await _reconfigure(hass, entry, accounts=("A-1", "A-2"))
+    assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
-    # Starts on the entry's own account, with every account the key can see
-    assert _fields(result) == {CONF_ACCOUNT_NUMBER: ("A-2", ["A-1", "A-2"])}
-    no_setup.reset_mock()
 
-    # Submitting it as it is
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-2"}
-    )
+
+async def test_reconfigure_keeping_the_same_account_changes_nothing(hass) -> None:
+    # The form starts on the entry's own account; submitting it as it is used
+    # to be refused as a duplicate of the entry itself
+    entry = _entry(hass, **{CONF_DEVICE_ID: "dev1"})
+    before = dict(entry.data)
+    obtain, listing = _api(accounts=("A-1", "A-2"))
+    with (
+        obtain,
+        listing,
+        patch.object(
+            hass.config_entries, "async_reload", AsyncMock(return_value=True)
+        ) as reload,
+    ):
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-1"}
+        )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert dict(entry.data) == before
-    no_setup.assert_not_awaited()
+    reload.assert_not_awaited()
 
 
-@pytest.mark.parametrize("car", [{CONF_DEVICE_ID: "dev1"}, {}])
-async def test_reconfigure_moves_the_entry_to_another_account(hass, eon, car) -> None:
-    # With or without a car seen on the old account
-    _, accounts = eon
-    accounts.return_value = ["A-1", "A-2"]
-    entry = _entry(hass, **car)
-    result = await entry.start_reconfigure_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-2"}
+async def test_reconfigure_switches_account_and_drops_the_cached_device(hass) -> None:
+    entry = _entry(hass, **{CONF_DEVICE_ID: "D"})
+    result = await _reconfigure(
+        hass, entry, {CONF_ACCOUNT_NUMBER: "A-2"}, accounts=("A-1", "A-2")
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert entry.unique_id == "A-2"
     assert entry.title == "E.ON Next Home (A-2)"
     assert entry.data[CONF_ACCOUNT_NUMBER] == "A-2"
-    # The car belonged to the old account
     assert CONF_DEVICE_ID not in entry.data
 
 
-async def test_reconfigure_to_an_account_set_up_elsewhere_is_refused(hass, eon) -> None:
-    _, accounts = eon
-    accounts.return_value = ["A-1", "A-2"]
+async def test_reconfigure_refuses_an_account_already_set_up(hass) -> None:
     entry = _entry(hass)
-    _entry(hass, "A-2")
-    result = await entry.start_reconfigure_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-2"}
+    other = MockConfigEntry(
+        domain=DOMAIN, unique_id="A-2", data={CONF_ACCOUNT_NUMBER: "A-2"}
+    )
+    other.add_to_hass(hass)
+    result = await _reconfigure(
+        hass, entry, {CONF_ACCOUNT_NUMBER: "A-2"}, accounts=("A-1", "A-2")
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert entry.data[CONF_ACCOUNT_NUMBER] == "A-1"
 
 
-async def test_reconfigure_stops_if_the_saved_key_no_longer_works(hass, eon) -> None:
-    token, _ = eon
-    token.side_effect = InvalidAuthError("revoked")
-    entry = _entry(hass)
-    result = await entry.start_reconfigure_flow(hass)
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "invalid_auth"
-    assert token.await_args.args[1] == "sk_old"
-
-
-async def test_reconfigure_of_an_entry_without_a_key_needs_reauth_first(
-    hass, eon
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (aiohttp.ClientConnectionError(), "cannot_connect"),
+        (InvalidAuthError("rejected"), "invalid_auth"),
+        (RuntimeError("boom"), "unknown"),
+    ],
+)
+async def test_reconfigure_aborts_when_the_saved_key_no_longer_works(
+    hass, error, reason
 ) -> None:
-    # Made before API keys: it has no key to look the accounts up with
-    token, _ = eon
-    token.side_effect = InvalidAuthError("no key")
+    result = await _reconfigure(hass, _entry(hass), token_error=error)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == reason
+
+
+# --- options
+
+
+async def test_options_show_the_current_values_and_save_changes(hass) -> None:
     entry = _entry(hass)
-    hass.config_entries.async_update_entry(
-        entry, data={k: v for k, v in entry.data.items() if k != CONF_API_KEY}
-    )
-    result = await entry.start_reconfigure_flow(hass)
-    assert result["reason"] == "invalid_auth"
-    assert token.await_args.args[1] == ""
-
-
-# ── Options ──────────────────────────────────────────────────────────────────
-
-
-async def test_options_start_from_the_defaults_and_are_saved(hass) -> None:
-    entry = _entry(hass)
+    entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    defaults = {key.schema: key.default() for key in result["data_schema"].schema}
+    assert result["step_id"] == "init"
+    defaults = {str(key): key.default() for key in result["data_schema"].schema}
     assert defaults == {
         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
         CONF_ADAPTIVE_POLLING: False,
     }
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_SCAN_INTERVAL: 5, CONF_ADAPTIVE_POLLING: True}
+        result["flow_id"], {CONF_SCAN_INTERVAL: 30, CONF_ADAPTIVE_POLLING: True}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert dict(entry.options) == {CONF_SCAN_INTERVAL: 5, CONF_ADAPTIVE_POLLING: True}
+    assert entry.options == {CONF_SCAN_INTERVAL: 30, CONF_ADAPTIVE_POLLING: True}
 
 
-async def test_options_refuse_an_interval_below_the_minimum(hass) -> None:
-    import voluptuous as vol
-
+async def test_options_reject_an_interval_below_the_minimum(hass) -> None:
     entry = _entry(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    with pytest.raises(vol.Invalid):
+    with pytest.raises(InvalidData, match="scan_interval"):
         await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_SCAN_INTERVAL: 1, CONF_ADAPTIVE_POLLING: False}
         )

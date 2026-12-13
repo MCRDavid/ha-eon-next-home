@@ -213,6 +213,7 @@ class EonNextVehicleLinkProblemBinarySensor(
     _attr_has_entity_name = True
     _attr_name = "Vehicle Link Problem"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: EonNextEVCoordinator) -> None:
         """Initialise the binary sensor."""
@@ -345,6 +346,7 @@ class EonNextPlanLateBinarySensor(
     _attr_has_entity_name = True
     _attr_name = "Smart Charge Plan Late"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: EonNextEVCoordinator) -> None:
         """Initialise the binary sensor."""
@@ -415,6 +417,7 @@ class EonNextNoPlanBinarySensor(
     _attr_has_entity_name = True
     _attr_name = "Smart Charge No Plan"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: EonNextEVCoordinator) -> None:
         """Initialise the binary sensor."""
@@ -637,7 +640,7 @@ class EonNextReadingsStaleBinarySensor(
 
     It stays available while imports fail, since that is when it matters,
     and switches on at the exact moment the latest reading becomes too old
-    rather than waiting for the next daily import.
+    rather than waiting for the next import.
     """
 
     _attr_attribution = ATTRIBUTION
