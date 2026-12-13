@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
@@ -36,6 +36,13 @@ def _no_real_setup(recorder_mock, enable_custom_integrations):
         AsyncMock(return_value=True),
     ):
         yield
+
+
+def _http_error(status, content_type="application/json; charset=utf-8"):
+    """An HTTP error as auth.async_check_response raises it."""
+    return aiohttp.ClientResponseError(
+        MagicMock(), (), status=status, headers={"Content-Type": content_type}
+    )
 
 
 def _api(accounts=("A-1",), token_error=None, accounts_error=None):
@@ -113,6 +120,21 @@ async def test_a_login_with_several_accounts_asks_which(hass) -> None:
         (aiohttp.ClientConnectionError(), "cannot_connect"),
         (InvalidAuthError("rejected"), "invalid_auth"),
         (RuntimeError("boom"), "unknown"),
+        # Any network failure is a connection problem, not a bad key
+        (TimeoutError(), "cannot_connect"),
+        (aiohttp.ConnectionTimeoutError(), "cannot_connect"),
+        (aiohttp.ClientPayloadError("dropped"), "cannot_connect"),
+        # E.ON's CDN refusing the request (an HTML 403) says nothing about the key
+        (_http_error(403, "text/html"), "cannot_connect"),
+        # Transient: a rate limit or E.ON being down
+        (_http_error(429), "cannot_connect"),
+        (_http_error(503), "cannot_connect"),
+        # E.ON's API itself refusing the key
+        (_http_error(401), "invalid_auth"),
+        (_http_error(403), "invalid_auth"),
+        # Any other 4xx is unexpected (most likely a bug here)
+        (_http_error(400), "unknown"),
+        (_http_error(404), "unknown"),
     ],
 )
 @pytest.mark.parametrize("failing", ["token", "accounts"])
@@ -238,6 +260,29 @@ async def test_reconfigure_offers_the_accounts_on_the_login(hass) -> None:
     result = await _reconfigure(hass, entry, accounts=("A-1", "A-2"))
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
+
+
+async def test_reconfigure_keeping_the_same_account_changes_nothing(hass) -> None:
+    # The form starts on the entry's own account; submitting it as it is used
+    # to be refused as a duplicate of the entry itself
+    entry = _entry(hass, **{CONF_DEVICE_ID: "dev1"})
+    before = dict(entry.data)
+    obtain, listing = _api(accounts=("A-1", "A-2"))
+    with (
+        obtain,
+        listing,
+        patch.object(
+            hass.config_entries, "async_reload", AsyncMock(return_value=True)
+        ) as reload,
+    ):
+        result = await entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ACCOUNT_NUMBER: "A-1"}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert dict(entry.data) == before
+    reload.assert_not_awaited()
 
 
 async def test_reconfigure_switches_account_and_drops_the_cached_device(hass) -> None:

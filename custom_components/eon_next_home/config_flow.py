@@ -19,7 +19,12 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
 )
 
-from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_token
+from .auth import (
+    InvalidAuthError,
+    async_get_account_numbers,
+    async_obtain_token,
+    is_edge_block,
+)
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
@@ -158,6 +163,10 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             account_number = user_input[CONF_ACCOUNT_NUMBER]
+            if account_number == entry.data[CONF_ACCOUNT_NUMBER]:
+                # The form starts on the current account: keeping it changes
+                # nothing (the duplicate check below would call it a second entry)
+                return self.async_abort(reason="reconfigure_successful")
             await self.async_set_unique_id(account_number)
             self._abort_if_unique_id_configured()
             data = {**entry.data, CONF_ACCOUNT_NUMBER: account_number}
@@ -197,7 +206,11 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         try:
             token, expiry = await async_obtain_token(session, api_key)
             self._account_numbers = await async_get_account_numbers(session, token)
-        except aiohttp.ClientConnectionError:
+        except aiohttp.ClientResponseError as err:
+            errors["base"] = _http_error_reason(err)
+        except (aiohttp.ClientError, TimeoutError):
+            # A network failure (timeout, dropped connection): nothing says the
+            # key is wrong
             errors["base"] = "cannot_connect"
         except InvalidAuthError as err:
             _LOGGER.debug("E.ON Next rejected the API key: %s", err)
@@ -241,3 +254,20 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                 }
             ),
         )
+
+
+def _http_error_reason(err: aiohttp.ClientResponseError) -> str:
+    """The form error for an HTTP error from E.ON Next while checking a key.
+
+    E.ON's API refusing the key (401, or a 403 it answers itself) is a bad key.
+    A CDN block (an HTML 403), a rate limit (429) or E.ON being down (5xx) says
+    nothing about the key and may clear, so it's a connection problem. Any
+    other status is unexpected, most likely a bug here, so it's logged.
+    """
+    edge_block = is_edge_block(err.status, err.headers or {})
+    if err.status == 401 or (err.status == 403 and not edge_block):
+        return "invalid_auth"
+    if edge_block or err.status == 429 or err.status >= 500:
+        return "cannot_connect"
+    _LOGGER.error("Unexpected answer from E.ON Next while checking the key: %s", err)
+    return "unknown"

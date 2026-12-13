@@ -41,6 +41,7 @@ from custom_components.eon_next_home.const import (
     STATISTICS_VERSION,
     TARIFF_SCAN_INTERVAL,
 )
+from custom_components.eon_next_home.coordinator import TokenRefreshError
 from custom_components.eon_next_home.energy import (
     EonNextConsumptionCoordinator,
     EonNextTariffCoordinator,
@@ -212,6 +213,26 @@ def test_is_gateway_timeout() -> None:
     other = UpdateFailed("other")
     other.__cause__ = ValueError("not an HTTP error")
     assert not _is_gateway_timeout(other)
+    # Our own request timeout running out first is treated the same
+    ours = UpdateFailed("Timed out waiting for E.ON Next")
+    ours.__cause__ = TimeoutError()
+    assert _is_gateway_timeout(ours)
+    # ...and so is an answer that stopped arriving
+    slow = UpdateFailed("Timed out waiting for E.ON Next")
+    slow.__cause__ = aiohttp.SocketTimeoutError()
+    assert _is_gateway_timeout(slow)
+    # A connection that couldn't be made in time: the query was never sent
+    unconnected = UpdateFailed("Cannot connect to E.ON Next: Connection timeout")
+    unconnected.__cause__ = aiohttp.ConnectionTimeoutError("Connection timeout")
+    assert not _is_gateway_timeout(unconnected)
+    # Getting a token is not the query: it may never have been sent
+    for cause in (
+        TimeoutError(),
+        aiohttp.ClientResponseError(MagicMock(), (), status=504),
+    ):
+        token = TokenRefreshError("Timed out getting a new E.ON Next token")
+        token.__cause__ = cause
+        assert not _is_gateway_timeout(token)
 
 
 # ── _parse_tariff ──────────────────────────────────────────────────────────────
