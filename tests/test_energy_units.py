@@ -217,6 +217,14 @@ def test_is_gateway_timeout() -> None:
     ours = UpdateFailed("Timed out waiting for E.ON Next")
     ours.__cause__ = TimeoutError()
     assert _is_gateway_timeout(ours)
+    # ...and so is an answer that stopped arriving
+    slow = UpdateFailed("Timed out waiting for E.ON Next")
+    slow.__cause__ = aiohttp.SocketTimeoutError()
+    assert _is_gateway_timeout(slow)
+    # A connection that couldn't be made in time: the query was never sent
+    unconnected = UpdateFailed("Cannot connect to E.ON Next: Connection timeout")
+    unconnected.__cause__ = aiohttp.ConnectionTimeoutError("Connection timeout")
+    assert not _is_gateway_timeout(unconnected)
     # Getting a token is not the query: it may never have been sent
     for cause in (
         TimeoutError(),

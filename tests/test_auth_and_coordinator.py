@@ -204,7 +204,10 @@ async def test_every_request_has_a_time_limit() -> None:
     session = FakeSession(_ok())
     async with auth.async_post(session, json={}, headers={}):
         pass
-    assert session.timeouts == [aiohttp.ClientTimeout(total=60)]
+    assert session.timeouts == [aiohttp.ClientTimeout(total=60, connect=20)]
+    # Connecting has its own, shorter limit, so a connection that can't be made
+    # is told apart from a slow answer (see energy._is_gateway_timeout)
+    assert auth.REQUEST_TIMEOUT.connect < auth.REQUEST_TIMEOUT.total
 
 
 async def test_post_releases_the_response_even_if_the_body_raises() -> None:
@@ -2373,6 +2376,40 @@ async def test_a_token_timeout_is_not_split_like_a_slow_query(hass) -> None:
         with (
             patch.object(energy.asyncio, "sleep", AsyncMock()) as sleep,
             pytest.raises(coord_mod.TokenRefreshError),
+        ):
+            await coord._async_query_split_on_timeout("1", "gas", start, end, 10)
+        assert calls == [(start, end)]
+        sleep.assert_not_awaited()
+    finally:
+        await ev._session.close()
+
+
+async def test_a_connect_timeout_is_not_split_like_a_slow_query(hass) -> None:
+    # A connection that couldn't be made in time: the query was never sent, so
+    # a smaller one can't help. Raised as it is, the range left whole
+    from datetime import UTC, datetime
+
+    from custom_components.eon_next_home import energy
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ACCOUNT, data={**BASE_DATA})
+    entry.add_to_hass(hass)
+    ev = coord_mod.EonNextEVCoordinator(hass, entry)
+    try:
+        coord = energy.EonNextConsumptionCoordinator(hass, entry, ev, MagicMock())
+        start = datetime(2026, 10, 1, tzinfo=UTC)
+        end = start + timedelta(days=7)
+        calls = []
+
+        async def fake_query(property_id, fuel, s, e, limit):
+            calls.append((s, e))
+            err = UpdateFailed("Cannot connect to E.ON Next: Connection timeout")
+            err.__cause__ = aiohttp.ConnectionTimeoutError("Connection timeout")
+            raise err
+
+        coord._async_query_measurements = fake_query
+        with (
+            patch.object(energy.asyncio, "sleep", AsyncMock()) as sleep,
+            pytest.raises(UpdateFailed, match="^Cannot connect"),
         ):
             await coord._async_query_split_on_timeout("1", "gas", start, end, 10)
         assert calls == [(start, end)]

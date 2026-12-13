@@ -499,12 +499,16 @@ def _is_gateway_timeout(err: UpdateFailed) -> bool:
 
     The request timeout (auth.REQUEST_TIMEOUT) can run out before E.ON's
     gateway gives up, and either way a smaller range is the answer. Not when
-    it was getting a token that failed: the query may never have been sent.
+    the query may never have been sent, so a smaller one can't help: getting a
+    token failed, or the connection couldn't be made in time.
     """
     if isinstance(err, TokenRefreshError):
         return False
     cause = err.__cause__
-    return isinstance(cause, TimeoutError) or (
+    return (
+        isinstance(cause, TimeoutError)
+        and not isinstance(cause, aiohttp.ConnectionTimeoutError)
+    ) or (
         isinstance(cause, aiohttp.ClientResponseError)
         and cause.status in GATEWAY_TIMEOUT_STATUSES
     )

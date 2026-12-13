@@ -122,9 +122,19 @@ async def test_a_login_with_several_accounts_asks_which(hass) -> None:
         (RuntimeError("boom"), "unknown"),
         # Any network failure is a connection problem, not a bad key
         (TimeoutError(), "cannot_connect"),
+        (aiohttp.ConnectionTimeoutError(), "cannot_connect"),
         (aiohttp.ClientPayloadError("dropped"), "cannot_connect"),
         # E.ON's CDN refusing the request (an HTML 403) says nothing about the key
         (_http_error(403, "text/html"), "cannot_connect"),
+        # Transient: a rate limit or E.ON being down
+        (_http_error(429), "cannot_connect"),
+        (_http_error(503), "cannot_connect"),
+        # E.ON's API itself refusing the key
+        (_http_error(401), "invalid_auth"),
+        (_http_error(403), "invalid_auth"),
+        # Any other 4xx is unexpected (most likely a bug here)
+        (_http_error(400), "unknown"),
+        (_http_error(404), "unknown"),
     ],
 )
 @pytest.mark.parametrize("failing", ["token", "accounts"])

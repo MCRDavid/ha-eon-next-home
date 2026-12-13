@@ -21,8 +21,11 @@ _EDGE_BLOCK_RETRIES = 2
 
 # How long one request may take. aiohttp's default is 5 minutes, long enough
 # for a stuck request to hold up a preference write or the readings import;
-# a slow readings query that hits this is split up like a gateway timeout
-REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=60)
+# a slow readings query that hits this is split up like a gateway timeout.
+# Connecting has its own, shorter limit, so a connection that can't be made
+# raises aiohttp.ConnectionTimeoutError: the query was never sent, so a
+# smaller one wouldn't help and isn't tried
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=60, connect=20)
 
 # Enough of an error page to tell a WAF block from a rate limit or a Kraken
 # message, without dumping a whole HTML page into the log
