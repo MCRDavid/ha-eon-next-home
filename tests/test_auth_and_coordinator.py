@@ -2205,6 +2205,72 @@ class _KrakenEV(FakeKraken):
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_each_platform_sends_its_changes_one_at_a_time(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    """The control platforms queue their actions; the read-only ones don't."""
+    from homeassistant.helpers.entity_platform import async_get_platforms
+
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry, _KrakenEV(ev_linked=True))
+
+    limits = {
+        p.domain: p.parallel_updates
+        for p in async_get_platforms(hass, DOMAIN)
+        if p.config_entry is entry
+    }
+    assert limits.keys() == {"binary_sensor", "number", "sensor", "switch", "time"}
+    assert limits["sensor"] is None
+    assert limits["binary_sensor"] is None
+    for domain in ("number", "switch", "time"):
+        # One slot: a second action waits for the first to finish
+        assert limits[domain] is not None
+        assert limits[domain]._value == 1
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_two_switch_actions_reach_eon_one_after_the_other(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    entry = _integration_entry(hass)
+    assert await _set_up(hass, entry, _KrakenEV(ev_linked=True))
+    switches = [
+        e.entity_id
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if e.domain == "switch"
+    ]
+    assert len(switches) == 2
+
+    running = 0
+    most = 0
+
+    async def slow_mutation(self, mutation, variables=None):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        # A loop timer, not asyncio.sleep: _no_sleep patches that out everywhere
+        done = hass.loop.create_future()
+        hass.loop.call_later(0.01, done.set_result, None)
+        await done
+        running -= 1
+        return {}
+
+    coordinator = "custom_components.eon_next_home.coordinator.EonNextEVCoordinator"
+    with (
+        patch(f"{coordinator}.async_linked_vehicle_id", AsyncMock(return_value="d1")),
+        patch(f"{coordinator}.async_graphql_mutation", slow_mutation),
+        patch(f"{coordinator}.async_request_refresh", AsyncMock()),
+    ):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": switches}, blocking=True
+        )
+
+    assert most == 1
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
     recorder_mock, hass, enable_custom_integrations
 ) -> None:
