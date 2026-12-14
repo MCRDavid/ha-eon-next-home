@@ -383,6 +383,10 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 
 The integration's device is called **E.ON Next**, so its entities are named e.g. "E.ON Next Target Charge" and keep their names if you link E.ON to another car. Installs set up before this change keep the device named after the car, as before, so nothing you have is renamed. You can rename the device yourself in **Settings → Devices & Services** either way.
 
+### Removing an old device
+
+If the integration stops providing a device, for example the gas meter after your account stops taking gas, the device stays with its entities showing as unavailable. To remove it, open the device in **Settings → Devices & Services → E.ON Next Home** and choose **⋮ → Delete**. Only a device none of the integration's current entities use can be deleted, and only while the integration is loaded. Your Energy dashboard history isn't affected.
+
 ### Removing the integration
 
 1. Go to **Settings → Devices & Services** and open **E.ON Next Home**

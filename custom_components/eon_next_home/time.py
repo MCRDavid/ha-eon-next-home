@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator
-from .energy import EonNextConfigEntry
+from .energy import EonNextConfigEntry, offer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,7 +27,9 @@ async def async_setup_entry(
     """Set up E.ON Next EV time entities."""
     coordinator: EonNextEVCoordinator = entry.runtime_data.ev
     if coordinator.has_ev:
-        async_add_entities([EonNextEVReadyByTime(coordinator)])
+        async_add_entities(
+            offer(entry.runtime_data, [EonNextEVReadyByTime(coordinator)])
+        )
 
 
 def _parse_time(value: str | None) -> time | None:
