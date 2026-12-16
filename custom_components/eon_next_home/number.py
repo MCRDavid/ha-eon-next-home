@@ -18,6 +18,9 @@ from .energy import EonNextConfigEntry, offer
 
 _LOGGER = logging.getLogger(__name__)
 
+# Changes from this platform are sent to E.ON one at a time
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
     hass: HomeAssistant,

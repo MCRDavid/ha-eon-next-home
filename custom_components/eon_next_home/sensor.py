@@ -39,6 +39,9 @@ from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
 from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
 
+# The coordinators fetch the data, so entity updates need no limit
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True, kw_only=True)
 class EonNextEVSensorDescription(SensorEntityDescription):

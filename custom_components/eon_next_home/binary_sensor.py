@@ -42,6 +42,9 @@ from .energy import (
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
 
+# The coordinators fetch the data, so entity updates need no limit
+PARALLEL_UPDATES = 0
+
 
 def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     """True when Kraken can smart-charge the EV now (at home, plugged in, controllable).

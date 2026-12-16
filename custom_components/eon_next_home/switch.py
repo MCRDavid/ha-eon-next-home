@@ -17,6 +17,9 @@ from .energy import EonNextConfigEntry, offer
 
 _LOGGER = logging.getLogger(__name__)
 
+# Changes from this platform are sent to E.ON one at a time
+PARALLEL_UPDATES = 1
+
 # Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
 # SmartControlAction enum values: SUSPEND | UNSUSPEND
 MUTATION_SMART_CONTROL = """
