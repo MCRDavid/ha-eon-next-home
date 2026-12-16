@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTRIBUTION
 from .coordinator import EonNextEVCoordinator, _ev_device
-from .energy import EonNextConfigEntry
+from .energy import EonNextConfigEntry, offer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,10 +47,13 @@ async def async_setup_entry(
     coordinator: EonNextEVCoordinator = entry.runtime_data.ev
     if coordinator.has_ev:
         async_add_entities(
-            [
-                EonNextEVBoostChargeSwitch(coordinator),
-                EonNextEVSmartControlSwitch(coordinator),
-            ]
+            offer(
+                entry.runtime_data,
+                [
+                    EonNextEVBoostChargeSwitch(coordinator),
+                    EonNextEVSmartControlSwitch(coordinator),
+                ],
+            )
         )
 
 

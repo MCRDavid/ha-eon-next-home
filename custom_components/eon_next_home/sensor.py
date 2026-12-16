@@ -33,6 +33,7 @@ from .energy import (
     EonNextData,
     EonNextTariffCoordinator,
     FuelTariff,
+    offer,
 )
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
@@ -250,7 +251,7 @@ async def async_setup_entry(
             ]
         if "electricity" in fuels:
             entities.append(EonNextReadingFrequencySensor(data.meter_info))
-    async_add_entities(entities)
+    async_add_entities(offer(data, entities))
 
 
 class EonNextEVSensor(CoordinatorEntity[EonNextEVCoordinator], SensorEntity):
