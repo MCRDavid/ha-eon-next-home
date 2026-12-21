@@ -1067,7 +1067,7 @@ def _hours(n: float) -> timedelta:
 
 
 async def test_only_readings_starting_in_the_range_asked_for_are_kept(
-    hass: HomeAssistant,
+    hass: HomeAssistant, caplog
 ) -> None:
     # E.ON also sends the half-hours either side: each belongs to the
     # neighbouring range, where it's counted
@@ -1081,12 +1081,17 @@ async def test_only_readings_starting_in_the_range_asked_for_are_kept(
             _reading(end),
         ]
     )
-    readings = await coord._async_query_split_on_timeout("42", "gas", T0, end, 50)
+    with caplog.at_level(logging.DEBUG, logger=energy.__name__):
+        readings = await coord._async_query_split_on_timeout("42", "gas", T0, end, 50)
     assert [r.start for r in readings] == [T0, T0 + _hours(0.5)]
+    assert (
+        "Left out 2 gas readings from outside "
+        "2026-10-01 00:00:00+00:00 to 2026-10-01 01:00:00+00:00"
+    ) in caplog.messages
 
 
 async def test_two_meters_with_the_same_reading_are_both_kept(
-    hass: HomeAssistant,
+    hass: HomeAssistant, caplog
 ) -> None:
     # Readings carry no meter: two identical ones for one half-hour can be two
     # meters (both idle, say), so neither is dropped
@@ -1094,10 +1099,13 @@ async def test_two_meters_with_the_same_reading_are_both_kept(
     coord._async_query_measurements = AsyncMock(
         return_value=[_reading(T0, 0.0, 0.0), _reading(T0, 0.0, 0.0)]
     )
-    readings = await coord._async_query_split_on_timeout(
-        "42", "gas", T0, T0 + _hours(1), 50
-    )
+    with caplog.at_level(logging.DEBUG, logger=energy.__name__):
+        readings = await coord._async_query_split_on_timeout(
+            "42", "gas", T0, T0 + _hours(1), 50
+        )
     assert len(readings) == 2
+    # Nothing was dropped, so there is nothing to say
+    assert not [m for m in caplog.messages if m.startswith("Left out")]
 
 
 async def test_a_reading_sent_with_both_halves_of_a_split_is_counted_once(
