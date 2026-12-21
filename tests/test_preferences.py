@@ -40,6 +40,7 @@ from custom_components.eon_next_home.const import (
 )
 from custom_components.eon_next_home.coordinator import (
     CONFIRM_RETRY_DELAY,
+    TargetChangedError,
     VehicleSwitchedError,
     describe_preferences,
     normalise_schedules,
@@ -1552,3 +1553,10 @@ def test_target_charge_must_be_in_steps_of_5() -> None:
         vol.Invalid, match="^target_charge must be a multiple of 5, not 82$"
     ):
         _in_steps_of_5(82)
+
+
+@pytest.mark.parametrize(("found", "shown"), [(90, "90%"), (None, "none")])
+def test_target_changed_error_says_what_is_held_now(found, shown) -> None:
+    error = TargetChangedError(found)
+    assert error.found == shown
+    assert str(error) == f"E.ON Next's target charge is now {shown}"

@@ -524,7 +524,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         compared with this one's.
         """
         plan: list[dict[str, Any]] | None = None
-        earlier: list[dict[str, Any]] | None = None  # the plan read before `plan`
+        # The plan read before `plan`
+        earlier: list[dict[str, Any]] | None = (
+            None  # pragma: no mutate: always set before it is read
+        )
         settling: list[dict[str, Any]] | None = None
         failed: UpdateFailed | None = (
             None  # pragma: no mutate: always set before it is read

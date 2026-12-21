@@ -167,9 +167,13 @@ async def _with_plan(
     # so the plan waited for is always that of the car written to: if E.ON
     # switches car first, the write is refused and nothing is changed
     vehicle_id = expected
-    before: list[dict[str, Any]] | None = None
+    before: list[dict[str, Any]] | None = (
+        None  # pragma: no mutate: always set before it is read
+    )
     compared = True
-    polled_car: str | None = None
+    polled_car: str | None = (
+        None  # pragma: no mutate: only matters when compared is False, which sets it
+    )
     try:
         if vehicle_id is None:
             vehicle_id = await coordinator.async_linked_vehicle_id()
