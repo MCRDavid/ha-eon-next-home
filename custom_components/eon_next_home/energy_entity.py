@@ -194,6 +194,8 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
 
     async def async_added_to_hass(self) -> None:
         """Follow the EV coordinator's plan as well as the tariff."""
+        # Home Assistant re-adds this same object when its entity ID is renamed
+        self._removed = False
         await super().async_added_to_hass()
         self.async_on_remove(self._ev.async_add_listener(self._ev_updated))
         self._schedule_slot()

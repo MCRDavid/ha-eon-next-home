@@ -407,6 +407,50 @@ async def test_updates_follow_the_ev_and_wake_at_each_slot_boundary(hass) -> Non
         assert cheap._unsub_slot is None
 
 
+@pytest.mark.parametrize(
+    "make",
+    [
+        bs.EonNextCheapRateBinarySensor,
+        sn.EonNextEffectiveRateSensor,
+        sn.EonNextCheapUntilSensor,
+        sn.EonNextPlannedCostSensor,
+    ],
+)
+async def test_slot_wake_ups_resume_after_a_rename(hass, make) -> None:
+    # Home Assistant renames an entity ID by removing this same object and
+    # adding it again: the wake-ups at slot boundaries must come back
+    tariffs, ev = _coordinators(_tariff(), [DAYTIME_SLOT])
+    ev.device_info = DEVICE  # Planned Cost sits on the car's device
+    sensor = make(tariffs, ev)
+    sensor.hass = hass
+    tracked = []
+    with (
+        _at(NOW),
+        patch.object(
+            energy_entity,
+            "async_track_point_in_utc_time",
+            side_effect=lambda _h, _cb, when: tracked.append(when) or (lambda: None),
+        ),
+        patch.object(sensor, "async_write_ha_state"),
+    ):
+        await sensor.async_added_to_hass()
+        await sensor.async_will_remove_from_hass()
+        assert sensor._unsub_slot is None
+        tracked.clear()
+        await sensor.async_added_to_hass()
+        assert datetime(2026, 12, 5, 14, 30, tzinfo=UTC) in tracked
+        assert sensor._unsub_slot is not None
+        # And a new plan still moves it
+        tracked.clear()
+        ev.data = {
+            "plannedDispatches": [
+                _slot("2026-12-05T15:00:00+00:00", "2026-12-05T16:00:00+00:00")
+            ]
+        }
+        ev.listeners[-1]()
+        assert tracked == [datetime(2026, 12, 5, 15, 0, tzinfo=UTC)]
+
+
 async def test_removing_cancels_a_pending_wake_up(hass) -> None:
     tariffs, ev = _coordinators(_tariff(), [DAYTIME_SLOT])
     cheap = bs.EonNextCheapRateBinarySensor(tariffs, ev)
